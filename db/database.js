@@ -1,6 +1,6 @@
 import { DEFAULT_CATEGORIES } from '../utils/constants';
 
-const DATABASE_VERSION = 6;
+const DATABASE_VERSION = 7;
 
 /**
  * Initialize and migrate the database schema.
@@ -183,6 +183,26 @@ export async function migrateDbIfNeeded(db) {
       WHERE is_recurring = 1;
     `);
     currentVersion = 6;
+  }
+
+  if (currentVersion === 6) {
+    // Migration 7: Persist completed monthly budget rollovers independently
+    // from regular monthly budgets so they can be audited and never duplicated.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS monthly_budget_rollovers (
+        source_month TEXT PRIMARY KEY,
+        target_month TEXT NOT NULL UNIQUE,
+        regular_budget REAL NOT NULL DEFAULT 0,
+        carried_in REAL NOT NULL DEFAULT 0,
+        expenses REAL NOT NULL DEFAULT 0,
+        remaining REAL NOT NULL DEFAULT 0,
+        carried_forward REAL NOT NULL DEFAULT 0,
+        processed_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_budget_rollovers_target
+        ON monthly_budget_rollovers(target_month);
+    `);
+    currentVersion = 7;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

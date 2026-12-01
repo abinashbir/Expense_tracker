@@ -6,13 +6,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../context/ThemeContext';
 import { useSettings } from '../context/SettingsContext';
-import { formatCurrency, getRelativeDate } from '../utils/formatters';
+import { formatCurrency, formatTransactionDate } from '../utils/formatters';
 import { heavyImpact, mediumImpact } from '../utils/haptics';
 
 const SWIPE_THRESHOLD = -80;
 const DELETE_THRESHOLD = -160;
 
-export default function ExpenseCard({ expense, onPress, onDelete }) {
+export default function ExpenseCard({ expense, onPress, onDelete, showDate = true }) {
   const { theme } = useTheme();
   const { currency } = useSettings();
   const isIncome = expense._type === 'income';
@@ -152,19 +152,23 @@ export default function ExpenseCard({ expense, onPress, onDelete }) {
             <Text style={[styles.category, { color: theme.text }]} numberOfLines={1}>
               {expense.category_name}
             </Text>
-            <View style={styles.metaRow}>
-              <Text style={[styles.date, { color: theme.textSecondary }]}>
-                {getRelativeDate(expense.date)}
-              </Text>
-              {expense.is_recurring === 1 && (
-                <View style={[styles.recurringBadge, { backgroundColor: theme.surfaceElevated, borderColor: theme.border, borderWidth: 1 }]}>
-                  <Ionicons name="repeat" size={10} color={theme.textSecondary} />
-                  <Text style={[styles.recurringText, { color: theme.textSecondary }]}>
-                    {expense.recurrence_interval}
+            {(showDate || expense.is_recurring === 1) && (
+              <View style={styles.metaRow}>
+                {showDate && (
+                  <Text style={[styles.date, { color: theme.textSecondary }]}>
+                    {formatTransactionDate(expense.date)}
                   </Text>
-                </View>
-              )}
-            </View>
+                )}
+                {expense.is_recurring === 1 && (
+                  <View style={[styles.recurringBadge, { backgroundColor: theme.surfaceElevated, borderColor: theme.border, borderWidth: 1 }]}>
+                    <Ionicons name="repeat" size={10} color={theme.textSecondary} />
+                    <Text style={[styles.recurringText, { color: theme.textSecondary }]}>
+                      {expense.recurrence_interval}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            )}
             {expense.notes ? (
               <Text style={[styles.notes, { color: theme.textTertiary }]} numberOfLines={1}>
                 {expense.notes}

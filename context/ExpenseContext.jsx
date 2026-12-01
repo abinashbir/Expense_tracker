@@ -1,5 +1,6 @@
 import { useSQLiteContext } from 'expo-sqlite';
-import { createContext, useCallback, useContext, useEffect, useReducer } from 'react';
+import { AppState } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useReducer, useRef } from 'react';
 import * as queries from '../db/queries';
 import { getCurrentMonth } from '../utils/formatters';
 
@@ -12,6 +13,7 @@ const ACTIONS = {
   SET_MONTHLY_TOTAL: 'SET_MONTHLY_TOTAL',
   SET_MONTHLY_INCOME: 'SET_MONTHLY_INCOME',
   SET_TOTAL_MONTHLY_BUDGET: 'SET_TOTAL_MONTHLY_BUDGET',
+  SET_CARRIED_FORWARD_BUDGET: 'SET_CARRIED_FORWARD_BUDGET',
   SET_CATEGORY_BREAKDOWN: 'SET_CATEGORY_BREAKDOWN',
   SET_SELECTED_MONTH: 'SET_SELECTED_MONTH',
   SET_LOADING: 'SET_LOADING',
@@ -27,6 +29,7 @@ const initialState = {
   monthlyTotal: 0,
   monthlyIncome: 0,
   totalMonthlyBudget: 0,
+  carriedForwardBudget: 0,
   categoryBreakdown: [],
   selectedMonth: getCurrentMonth(),
   loading: true,
@@ -49,6 +52,8 @@ function reducer(state, action) {
       return { ...state, monthlyIncome: action.payload };
     case ACTIONS.SET_TOTAL_MONTHLY_BUDGET:
       return { ...state, totalMonthlyBudget: action.payload };
+    case ACTIONS.SET_CARRIED_FORWARD_BUDGET:
+      return { ...state, carriedForwardBudget: action.payload };
     case ACTIONS.SET_CATEGORY_BREAKDOWN:
       return { ...state, categoryBreakdown: action.payload };
     case ACTIONS.SET_SELECTED_MONTH:
@@ -69,6 +74,7 @@ const ExpenseContext = createContext(null);
 export function ExpenseProvider({ children }) {
   const db = useSQLiteContext();
   const [state, dispatch] = useReducer(reducer, initialState);
+  const activeMonthRef = useRef(getCurrentMonth());
 
   const loadExpenses = useCallback(async () => {
     const filters = {
@@ -110,6 +116,11 @@ export function ExpenseProvider({ children }) {
     dispatch({ type: ACTIONS.SET_TOTAL_MONTHLY_BUDGET, payload: budget });
   }, [db, state.selectedMonth]);
 
+  const loadCarriedForwardBudget = useCallback(async () => {
+    const budget = await queries.getMonthlyCarriedForwardBudget(db, state.selectedMonth);
+    dispatch({ type: ACTIONS.SET_CARRIED_FORWARD_BUDGET, payload: budget });
+  }, [db, state.selectedMonth]);
+
   const loadCategoryBreakdown = useCallback(async () => {
     const breakdown = await queries.getCategoryBreakdown(db, state.selectedMonth);
     dispatch({ type: ACTIONS.SET_CATEGORY_BREAKDOWN, payload: breakdown });
@@ -126,6 +137,7 @@ export function ExpenseProvider({ children }) {
         loadMonthlyTotal(),
         loadMonthlyIncome(),
         loadTotalMonthlyBudget(),
+        loadCarriedForwardBudget(),
         loadCategoryBreakdown(),
       ]);
     } catch (e) {
@@ -140,6 +152,7 @@ export function ExpenseProvider({ children }) {
     loadMonthlyTotal,
     loadMonthlyIncome,
     loadTotalMonthlyBudget,
+    loadCarriedForwardBudget,
     loadCategoryBreakdown,
   ]);
 
@@ -147,6 +160,24 @@ export function ExpenseProvider({ children }) {
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
+
+  // Also catch a month transition while the app remained in the background.
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', async (nextState) => {
+      const currentMonth = getCurrentMonth();
+      if (nextState !== 'active' || currentMonth === activeMonthRef.current) return;
+
+      try {
+        await queries.processMonthlyBudgetRollovers(db, currentMonth);
+        activeMonthRef.current = currentMonth;
+        await loadAllData();
+      } catch (error) {
+        console.error('Failed to process monthly budget rollover:', error);
+      }
+    });
+
+    return () => subscription.remove();
+  }, [db, loadAllData]);
 
   // CRUD Actions
   const addExpense = useCallback(async (expense) => {

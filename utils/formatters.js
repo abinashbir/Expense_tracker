@@ -87,23 +87,30 @@ export function getMonthNameShort(yearMonth) {
 }
 
 /**
- * Get relative date string (Today, Yesterday, N days ago)
+ * Format the stored local calendar date as DD MMM YYYY.
+ * Constructing from numeric parts avoids UTC parsing shifting the date by a day.
+ */
+export function formatTransactionDate(dateStr) {
+  if (!dateStr) return '';
+  const [year, month, day] = dateStr.split('-').map(Number);
+  if (!year || !month || !day) return '';
+
+  const date = new Date(year, month - 1, day);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  }).formatToParts(date);
+  const part = (type) => parts.find((item) => item.type === type)?.value || '';
+  return `${part('day')} ${part('month')} ${part('year')}`;
+}
+
+/**
+ * Legacy helper retained for any existing callers; transaction history uses
+ * formatTransactionDate so dates are never relative.
  */
 export function getRelativeDate(dateStr) {
-  if (!dateStr) return '';
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const date = new Date(dateStr + 'T00:00:00');
-
-  const diffTime = today.getTime() - date.getTime();
-  const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-
-  if (diffDays === 0) return 'Today';
-  if (diffDays === 1) return 'Yesterday';
-  if (diffDays < 0) return formatDateShort(dateStr);
-  if (diffDays < 7) return `${diffDays} days ago`;
-  if (diffDays < 30) return `${Math.floor(diffDays / 7)} weeks ago`;
-  return formatDateShort(dateStr);
+  return formatTransactionDate(dateStr);
 }
 
 /**

@@ -7,7 +7,8 @@ import { ExpenseProvider } from '../context/ExpenseContext';
 import { SettingsProvider } from '../context/SettingsContext';
 import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import { migrateDbIfNeeded } from '../db/database';
-import { getSettings, setSetting } from '../db/queries';
+import { getSettings, processMonthlyBudgetRollovers, setSetting } from '../db/queries';
+import { getCurrentMonth } from '../utils/formatters';
 import { processRecurringExpenses } from '../utils/recurring';
 
 export { ErrorBoundary } from 'expo-router';
@@ -41,6 +42,11 @@ function AppBootstrap() {
 
     (async () => {
       await processRecurringExpenses(db);
+      try {
+        await processMonthlyBudgetRollovers(db, getCurrentMonth());
+      } catch (error) {
+        console.error('Failed to process monthly budget rollover:', error);
+      }
       if (!cancelled) setReady(true);
     })();
 

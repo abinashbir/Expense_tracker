@@ -381,6 +381,94 @@ export async function getTotalMonthlyBudget(db, yearMonth) {
   return result ? parseFloat(result.value) : 0;
 }
 
+/**
+ * Get the amount carried into a month from the previous completed month.
+ */
+export async function getMonthlyCarriedForwardBudget(db, yearMonth) {
+  const result = await db.getFirstAsync(
+    'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
+    [yearMonth]
+  );
+  return result?.carried_forward ?? 0;
+}
+
+/**
+ * Close every completed month through the month before currentMonth. This is
+ * safe to run on every startup: each source month is recorded transactionally
+ * and uniquely, and missed months are processed in sequence.
+ */
+export async function processMonthlyBudgetRollovers(db, currentMonth) {
+  if (!/^\d{4}-\d{2}$/.test(currentMonth || '')) return;
+
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    const earliest = await tx.getFirstAsync(`
+      SELECT MIN(month) AS month FROM (
+        SELECT substr(date, 1, 7) AS month FROM expenses
+        UNION ALL
+        SELECT substr(key, 8, 7) AS month FROM settings
+          WHERE key GLOB 'budget_[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+        UNION ALL
+        SELECT source_month AS month FROM monthly_budget_rollovers
+      )
+    `);
+    if (!earliest?.month) return;
+
+    const endMonth = previousMonth(currentMonth);
+    let sourceMonth = earliest.month;
+
+    while (sourceMonth <= endMonth) {
+      const existing = await tx.getFirstAsync(
+        'SELECT carried_forward FROM monthly_budget_rollovers WHERE source_month = ?',
+        [sourceMonth]
+      );
+
+      if (!existing) {
+        const carriedInRow = await tx.getFirstAsync(
+          'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
+          [sourceMonth]
+        );
+        const regularRow = await tx.getFirstAsync(
+          'SELECT value FROM settings WHERE key = ?',
+          [`budget_${sourceMonth}`]
+        );
+        const expenseRow = await tx.getFirstAsync(
+          `SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE date LIKE ?`,
+          [`${sourceMonth}%`]
+        );
+        const regularBudget = Math.max(0, Number.parseFloat(regularRow?.value) || 0);
+        const carriedIn = Math.max(0, Number(carriedInRow?.carried_forward) || 0);
+        const expenses = Number(expenseRow?.total) || 0;
+        const remaining = Math.max(0, regularBudget + carriedIn - expenses);
+        const carriedForward = remaining > 0 ? remaining : 0;
+        const targetMonth = nextMonth(sourceMonth);
+
+        await tx.runAsync(
+          `INSERT OR IGNORE INTO monthly_budget_rollovers
+            (source_month, target_month, regular_budget, carried_in, expenses, remaining, carried_forward)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          [sourceMonth, targetMonth, regularBudget, carriedIn, expenses, remaining, carriedForward]
+        );
+      }
+
+      sourceMonth = nextMonth(sourceMonth);
+    }
+  });
+}
+
+function previousMonth(yearMonth) {
+  const [year, month] = yearMonth.split('-').map(Number);
+  return month === 1
+    ? `${year - 1}-12`
+    : `${year}-${String(month - 1).padStart(2, '0')}`;
+}
+
+function nextMonth(yearMonth) {
+  const [year, month] = yearMonth.split('-').map(Number);
+  return month === 12
+    ? `${year + 1}-01`
+    : `${year}-${String(month + 1).padStart(2, '0')}`;
+}
+
 export async function setTotalMonthlyBudget(db, yearMonth, amount) {
   await setSetting(db, `budget_${yearMonth}`, amount.toString());
 }
@@ -442,9 +530,10 @@ export async function getAllData(db) {
   const incomes = await db.getAllAsync('SELECT * FROM incomes ORDER BY date DESC');
   const categories = await db.getAllAsync('SELECT * FROM categories ORDER BY id');
   const budgets = await db.getAllAsync('SELECT * FROM budgets ORDER BY month DESC');
+  const rollovers = await db.getAllAsync('SELECT * FROM monthly_budget_rollovers ORDER BY source_month DESC');
   const settings = await getSettings(db);
 
-  return { expenses, incomes, categories, budgets, settings, exportDate: new Date().toISOString() };
+  return { expenses, incomes, categories, budgets, rollovers, settings, exportDate: new Date().toISOString() };
 }
 
 /**
@@ -458,6 +547,7 @@ export async function restoreData(db, data) {
   await db.execAsync('DELETE FROM expenses');
   await db.execAsync('DELETE FROM incomes');
   await db.execAsync('DELETE FROM budgets');
+  await db.execAsync('DELETE FROM monthly_budget_rollovers');
   await db.execAsync('DELETE FROM categories');
   await db.execAsync('DELETE FROM settings');
 
@@ -500,10 +590,21 @@ export async function restoreData(db, data) {
   }
 
   // Restore budgets
-  for (const bud of data.budgets) {
+  for (const bud of data.budgets || []) {
     await db.runAsync(
       'INSERT INTO budgets (id, category_id, month, amount) VALUES (?, ?, ?, ?)',
       [bud.id, bud.category_id, bud.month, bud.amount]
+    );
+  }
+
+  // Restore rollover history when available (older backups won't have it).
+  for (const rollover of data.rollovers || []) {
+    await db.runAsync(
+      `INSERT INTO monthly_budget_rollovers
+        (source_month, target_month, regular_budget, carried_in, expenses, remaining, carried_forward, processed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [rollover.source_month, rollover.target_month, rollover.regular_budget, rollover.carried_in,
+        rollover.expenses, rollover.remaining, rollover.carried_forward, rollover.processed_at]
     );
   }
 

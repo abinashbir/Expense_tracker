@@ -24,7 +24,7 @@ import FilterSheet from '../../components/FilterSheet';
 import { useExpenses } from '../../context/ExpenseContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useTheme } from '../../context/ThemeContext';
-import { formatCurrency, getCurrentMonth, getMonthName, getNextMonth, getPreviousMonth } from '../../utils/formatters';
+import { formatCurrency, formatTransactionDate, getCurrentMonth, getMonthName, getNextMonth, getPreviousMonth } from '../../utils/formatters';
 import { lightImpact, successNotification } from '../../utils/haptics';
 
 export default function HomeScreen() {
@@ -32,7 +32,7 @@ export default function HomeScreen() {
   const { theme, isDark } = useTheme();
   const { currency } = useSettings();
   const {
-    expenses, incomes, budgets, monthlyTotal, monthlyIncome, totalMonthlyBudget,
+    expenses, incomes, budgets, monthlyTotal, monthlyIncome, totalMonthlyBudget, carriedForwardBudget,
     selectedMonth, setSelectedMonth, loading, filters, setFilters,
     clearFilters, deleteExpense, deleteIncome, refreshData, saveTotalMonthlyBudget,
   } = useExpenses();
@@ -51,7 +51,7 @@ export default function HomeScreen() {
 
   // Available funds start with the monthly budget, increase with income, and
   // decrease with spending.
-  const budgetLimit = Number(totalMonthlyBudget || 0) + Number(monthlyIncome || 0);
+  const budgetLimit = Number(totalMonthlyBudget || 0) + Number(carriedForwardBudget || 0) + Number(monthlyIncome || 0);
   const available = budgetLimit - Number(monthlyTotal || 0);
   const hasManualBudget = Number(totalMonthlyBudget || 0) > 0;
   const hasBudget = budgetLimit > 0;
@@ -269,6 +269,12 @@ export default function HomeScreen() {
             </TouchableOpacity>
           )}
 
+          {Number(carriedForwardBudget || 0) > 0 && (
+            <Text style={styles.carryForwardText}>
+              Carried forward: {formatCurrency(carriedForwardBudget, currency)}
+            </Text>
+          )}
+
           <Text style={styles.totalSub}>
             {transactions.length} transaction{transactions.length !== 1 ? 's' : ''} in {getMonthName(selectedMonth)}
           </Text>
@@ -338,8 +344,25 @@ export default function HomeScreen() {
   const AnimatedExpenseCard = useCallback(({ item, index }) => {
     const isIncome = item._type === 'income';
     const editRoute = isIncome ? `/edit-income/${item.id}` : `/edit/${item.id}`;
-    return <StaggeredItem index={index} item={item} onPress={() => router.push(editRoute)} onDelete={(id) => handleDelete(id, item._type)} />;
-  }, [handleDelete, router]);
+    const startsDateGroup = index === 0 || transactions[index - 1]?.date !== item.date;
+
+    return (
+      <View>
+        {startsDateGroup && (
+          <Text style={[styles.transactionDateHeading, { color: theme.textSecondary }]}>
+            {formatTransactionDate(item.date)}
+          </Text>
+        )}
+        <StaggeredItem
+          index={index}
+          item={item}
+          onPress={() => router.push(editRoute)}
+          onDelete={(id) => handleDelete(id, item._type)}
+          showDate={false}
+        />
+      </View>
+    );
+  }, [handleDelete, router, transactions, theme.textSecondary]);
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.background }]}>
@@ -463,7 +486,7 @@ export default function HomeScreen() {
 }
 
 /** Individual list item with staggered fade-in + slide-up */
-function StaggeredItem({ item, index, onPress, onDelete }) {
+function StaggeredItem({ item, index, onPress, onDelete, showDate }) {
   const anim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -493,6 +516,7 @@ function StaggeredItem({ item, index, onPress, onDelete }) {
         expense={item}
         onPress={onPress}
         onDelete={onDelete}
+        showDate={showDate}
       />
     </Animated.View>
   );
@@ -621,6 +645,19 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.65)',
     fontSize: 12,
     marginTop: 4,
+  },
+  carryForwardText: {
+    color: 'rgba(255,255,255,0.85)',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  transactionDateHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    marginHorizontal: 20,
+    marginTop: 4,
+    marginBottom: 8,
   },
   totalCardDecor: {
     position: 'absolute',
