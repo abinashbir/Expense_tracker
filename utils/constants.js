@@ -14,14 +14,6 @@ export const CHART_COLORS = [
   '#DB2777', '#475569', '#D95D39', '#4F46E5',
 ];
 
-// Recurrence interval options
-export const RECURRENCE_OPTIONS = [
-  { label: 'Daily', value: 'daily' },
-  { label: 'Weekly', value: 'weekly' },
-  { label: 'Monthly', value: 'monthly' },
-  { label: 'Yearly', value: 'yearly' },
-];
-
 // Currency options
 export const CURRENCIES = [
   { symbol: '₹', code: 'INR', name: 'Indian Rupee' },

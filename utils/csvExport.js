@@ -17,14 +17,12 @@ export async function exportCSV(db, currencySymbol = '₹', filters = {}) {
     }
 
     // Build CSV
-    const headers = ['Date', 'Category', 'Amount', 'Notes', 'Recurring', 'Recurrence Interval'];
+    const headers = ['Date', 'Category', 'Amount', 'Notes'];
     const rows = expenses.map((e) => [
       e.date,
       `"${e.category_name}"`,
       e.amount.toFixed(2),
       `"${(e.notes || '').replace(/"/g, '""')}"`,
-      e.is_recurring ? 'Yes' : 'No',
-      e.recurrence_interval || '',
     ]);
 
     const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');

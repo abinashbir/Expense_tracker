@@ -223,7 +223,11 @@ export default function HomeScreen() {
               style={styles.budgetBadge}
               onPress={() => {
                 lightImpact();
-                setInputBudget(totalMonthlyBudget > 0 ? totalMonthlyBudget.toString() : '');
+                setInputBudget(
+                  totalMonthlyBudget > 0
+                    ? totalMonthlyBudget.toString()
+                    : Number(carriedForwardBudget || 0) > 0 ? '0' : ''
+                );
                 setShowBudgetModal(true);
               }}
               activeOpacity={0.8}
@@ -417,6 +421,11 @@ export default function HomeScreen() {
               <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
                 Set a starting amount for {getMonthName(selectedMonth)}. Income is added and spending is deducted automatically.
               </Text>
+              {Number(carriedForwardBudget || 0) > 0 && (
+                <Text style={[styles.modalSubtitle, { color: theme.textSecondary }]}>
+                  Set the budget to {formatCurrency(0, currency)} to clear this month's carried-forward amount.
+                </Text>
+              )}
 
               <View style={[styles.budgetInputCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
                 <Text style={[styles.budgetInputCurrency, { color: theme.primary }]}>{currency}</Text>

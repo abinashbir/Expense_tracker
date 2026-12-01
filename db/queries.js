@@ -68,16 +68,9 @@ export async function getExpenseById(db, id) {
  */
 export async function addExpense(db, expense) {
   const result = await db.runAsync(
-    `INSERT INTO expenses (amount, category_id, date, notes, is_recurring, recurrence_interval)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [
-      expense.amount,
-      expense.category_id,
-      expense.date,
-      expense.notes || '',
-      expense.is_recurring ? 1 : 0,
-      expense.recurrence_interval || null,
-    ]
+    `INSERT INTO expenses (amount, category_id, date, notes)
+     VALUES (?, ?, ?, ?)`,
+    [expense.amount, expense.category_id, expense.date, expense.notes || '']
   );
   return result.lastInsertRowId;
 }
@@ -89,7 +82,6 @@ export async function updateExpense(db, id, expense) {
   await db.runAsync(
     `UPDATE expenses SET
       amount = ?, category_id = ?, date = ?, notes = ?,
-      is_recurring = ?, recurrence_interval = ?,
       updated_at = datetime('now')
      WHERE id = ?`,
     [
@@ -97,8 +89,6 @@ export async function updateExpense(db, id, expense) {
       expense.category_id,
       expense.date,
       expense.notes || '',
-      expense.is_recurring ? 1 : 0,
-      expense.recurrence_interval || null,
       id,
     ]
   );
@@ -353,6 +343,26 @@ export async function deleteBudget(db, categoryId, yearMonth) {
 }
 
 /**
+ * Delete financial/user-managed data while keeping built-in categories and
+ * app preferences so the app remains ready to use after the operation.
+ */
+export async function clearAllUserData(db) {
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    await tx.runAsync('DELETE FROM expenses');
+    await tx.runAsync('DELETE FROM incomes');
+    await tx.runAsync('DELETE FROM budgets');
+    await tx.runAsync('DELETE FROM monthly_budget_rollovers');
+    await tx.runAsync('DELETE FROM categories WHERE is_default = 0');
+    await tx.runAsync(
+      "DELETE FROM settings WHERE key GLOB 'budget_[0-9][0-9][0-9][0-9]-[0-9][0-9]'"
+    );
+    await tx.runAsync(
+      "DELETE FROM settings WHERE key GLOB 'budget_carry_forward_disabled_[0-9][0-9][0-9][0-9]-[0-9][0-9]'"
+    );
+  });
+}
+
+/**
  * Get budget status for a category in a month (spent / budget)
  */
 export async function getBudgetStatus(db, categoryId, yearMonth) {
@@ -385,6 +395,12 @@ export async function getTotalMonthlyBudget(db, yearMonth) {
  * Get the amount carried into a month from the previous completed month.
  */
 export async function getMonthlyCarriedForwardBudget(db, yearMonth) {
+  const disabled = await db.getFirstAsync(
+    'SELECT value FROM settings WHERE key = ?',
+    [`budget_carry_forward_disabled_${yearMonth}`]
+  );
+  if (disabled?.value === 'true') return 0;
+
   const result = await db.getFirstAsync(
     'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
     [yearMonth]
@@ -427,6 +443,10 @@ export async function processMonthlyBudgetRollovers(db, currentMonth) {
           'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
           [sourceMonth]
         );
+        const carryDisabled = await tx.getFirstAsync(
+          'SELECT value FROM settings WHERE key = ?',
+          [`budget_carry_forward_disabled_${sourceMonth}`]
+        );
         const regularRow = await tx.getFirstAsync(
           'SELECT value FROM settings WHERE key = ?',
           [`budget_${sourceMonth}`]
@@ -436,7 +456,9 @@ export async function processMonthlyBudgetRollovers(db, currentMonth) {
           [`${sourceMonth}%`]
         );
         const regularBudget = Math.max(0, Number.parseFloat(regularRow?.value) || 0);
-        const carriedIn = Math.max(0, Number(carriedInRow?.carried_forward) || 0);
+        const carriedIn = carryDisabled?.value === 'true'
+          ? 0
+          : Math.max(0, Number(carriedInRow?.carried_forward) || 0);
         const expenses = Number(expenseRow?.total) || 0;
         const remaining = Math.max(0, regularBudget + carriedIn - expenses);
         const carriedForward = remaining > 0 ? remaining : 0;
@@ -469,8 +491,29 @@ function nextMonth(yearMonth) {
     : `${year}-${String(month + 1).padStart(2, '0')}`;
 }
 
+/**
+ * Save a month's regular budget. A zero budget also clears that month's carry-in;
+ * entering a positive amount re-enables the normal carry-forward behavior.
+ */
 export async function setTotalMonthlyBudget(db, yearMonth, amount) {
-  await setSetting(db, `budget_${yearMonth}`, amount.toString());
+  const carryDisabledKey = `budget_carry_forward_disabled_${yearMonth}`;
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    await tx.runAsync(
+      `INSERT INTO settings (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [`budget_${yearMonth}`, amount.toString()]
+    );
+
+    if (Number(amount) === 0) {
+      await tx.runAsync(
+        `INSERT INTO settings (key, value) VALUES (?, 'true')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [carryDisabledKey]
+      );
+    } else {
+      await tx.runAsync('DELETE FROM settings WHERE key = ?', [carryDisabledKey]);
+    }
+  });
 }
 
 // =====================================================
@@ -503,20 +546,6 @@ export async function setSetting(db, key, value) {
 // =====================================================
 // RECURRING EXPENSE QUERIES
 // =====================================================
-
-/**
- * Get all recurring expenses
- */
-export async function getRecurringExpenses(db) {
-  return await db.getAllAsync(
-    `SELECT e.*, c.name as category_name, c.icon as category_icon, c.color as category_color
-     FROM expenses e
-     JOIN categories c ON e.category_id = c.id
-     WHERE e.is_recurring = 1
-       AND (e.recurring_id IS NULL OR e.recurring_id = e.id)
-     ORDER BY e.date ASC`
-  );
-}
 
 // =====================================================
 // EXPORT / BACKUP QUERIES

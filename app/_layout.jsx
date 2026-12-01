@@ -9,7 +9,6 @@ import { ThemeProvider, useTheme } from '../context/ThemeContext';
 import { migrateDbIfNeeded } from '../db/database';
 import { getSettings, processMonthlyBudgetRollovers, setSetting } from '../db/queries';
 import { getCurrentMonth } from '../utils/formatters';
-import { processRecurringExpenses } from '../utils/recurring';
 
 export { ErrorBoundary } from 'expo-router';
 
@@ -30,8 +29,7 @@ export default function RootLayout() {
 }
 
 /**
- * Runs one-time startup work (recurring expenses) before mounting the provider
- * that reads the database, so generated entries appear immediately.
+ * Runs one-time startup work before mounting the provider that reads the database.
  */
 function AppBootstrap() {
   const db = useSQLiteContext();
@@ -41,7 +39,6 @@ function AppBootstrap() {
     let cancelled = false;
 
     (async () => {
-      await processRecurringExpenses(db);
       try {
         await processMonthlyBudgetRollovers(db, getCurrentMonth());
       } catch (error) {

@@ -8,7 +8,6 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
-    Switch,
     Text, TextInput, TouchableOpacity,
     View,
 } from 'react-native';
@@ -17,7 +16,6 @@ import CategoryPicker from '../../components/CategoryPicker';
 import { useExpenses } from '../../context/ExpenseContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useTheme } from '../../context/ThemeContext';
-import { RECURRENCE_OPTIONS } from '../../utils/constants';
 import { errorNotification, lightImpact, successNotification } from '../../utils/haptics';
 import { checkBudgetAndNotify } from '../../utils/notifications';
 
@@ -34,8 +32,6 @@ export default function AddExpenseScreen() {
   const [date, setDate] = useState(new Date());
   const [notes, setNotes] = useState('');
   const [incomeSource, setIncomeSource] = useState('');
-  const [isRecurring, setIsRecurring] = useState(false);
-  const [recurrenceInterval, setRecurrenceInterval] = useState('monthly');
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [successMessage, setSuccessMessage] = useState('Expense saved!');
@@ -86,8 +82,6 @@ export default function AddExpenseScreen() {
     setDate(new Date());
     setNotes('');
     setIncomeSource('');
-    setIsRecurring(false);
-    setRecurrenceInterval('monthly');
   };
 
   const showSuccess = () => {
@@ -132,8 +126,6 @@ export default function AddExpenseScreen() {
           category_id: selectedCategory.id,
           date: dateStr,
           notes: notes.trim(),
-          is_recurring: isRecurring,
-          recurrence_interval: isRecurring ? recurrenceInterval : null,
         });
 
         const yearMonth = dateStr.substring(0, 7);
@@ -297,60 +289,6 @@ export default function AddExpenseScreen() {
             />
           </Animated.View>
 
-          {/* Recurring */}
-          {transactionType === 'expense' && <Animated.View style={getFormItemStyle(5)}>
-            <View style={[styles.recurringRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-              <View style={styles.recurringLeft}>
-                <Ionicons name="repeat" size={22} color={theme.primary} />
-                <View style={styles.recurringInfo}>
-                  <Text style={[styles.recurringTitle, { color: theme.text }]}>Recurring Expense</Text>
-                  <Text style={[styles.recurringSubtitle, { color: theme.textSecondary }]}>
-                    Auto-repeating payment
-                  </Text>
-                </View>
-              </View>
-              <Switch
-                value={isRecurring}
-                onValueChange={(val) => {
-                  lightImpact();
-                  setIsRecurring(val);
-                }}
-                trackColor={{ false: theme.border, true: theme.primary }}
-                thumbColor={isRecurring ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
-              />
-            </View>
-
-            {isRecurring && (
-              <View style={styles.intervalRow}>
-                {RECURRENCE_OPTIONS.map((opt) => (
-                  <TouchableOpacity
-                    key={opt.value}
-                    style={[
-                      styles.intervalChip,
-                      {
-                        backgroundColor: recurrenceInterval === opt.value ? theme.primary : theme.surfaceElevated,
-                        borderColor: recurrenceInterval === opt.value ? theme.primary : theme.border,
-                      },
-                    ]}
-                    onPress={() => {
-                      lightImpact();
-                      setRecurrenceInterval(opt.value);
-                    }}
-                  >
-                    <Text
-                      style={[
-                        styles.intervalText,
-                        { color: recurrenceInterval === opt.value ? (isDark ? '#000000' : '#FFFFFF') : theme.textSecondary },
-                      ]}
-                    >
-                      {opt.label}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-          </Animated.View>}
-
           {/* Save Button — always visible for both expense and income */}
           <Animated.View style={getFormItemStyle(5)}>
             <TouchableOpacity
@@ -509,48 +447,6 @@ const styles = StyleSheet.create({
     marginBottom: 20,
     minHeight: 80,
     borderWidth: 1,
-  },
-  recurringRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderRadius: 14,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    marginBottom: 12,
-    borderWidth: 1,
-  },
-  recurringLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-  },
-  recurringInfo: {
-    marginLeft: 12,
-  },
-  recurringTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  recurringSubtitle: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  intervalRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 24,
-  },
-  intervalChip: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  intervalText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
   saveBtn: {
     flexDirection: 'row',

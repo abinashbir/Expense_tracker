@@ -9,7 +9,6 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
-    Switch,
     Text, TextInput, TouchableOpacity,
     View,
 } from 'react-native';
@@ -19,7 +18,6 @@ import { useExpenses } from '../../context/ExpenseContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useTheme } from '../../context/ThemeContext';
 import { getExpenseById } from '../../db/queries';
-import { RECURRENCE_OPTIONS } from '../../utils/constants';
 
 export default function EditExpenseScreen() {
   const router = useRouter();
@@ -34,8 +32,6 @@ export default function EditExpenseScreen() {
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [date, setDate] = useState(new Date());
   const [notes, setNotes] = useState('');
-  const [isRecurring, setIsRecurring] = useState(false);
-  const [recurrenceInterval, setRecurrenceInterval] = useState('monthly');
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
 
@@ -61,8 +57,6 @@ export default function EditExpenseScreen() {
       });
       setDate(new Date(expense.date + 'T00:00:00'));
       setNotes(expense.notes || '');
-      setIsRecurring(expense.is_recurring === 1);
-      setRecurrenceInterval(expense.recurrence_interval || 'monthly');
     } catch (e) {
       console.error('Load expense error:', e);
       Alert.alert('Error', 'Failed to load expense');
@@ -99,8 +93,6 @@ export default function EditExpenseScreen() {
         category_id: selectedCategory.id,
         date: dateStr,
         notes: notes.trim(),
-        is_recurring: isRecurring,
-        recurrence_interval: isRecurring ? recurrenceInterval : null,
       });
       router.back();
     } catch (e) {
@@ -233,41 +225,6 @@ export default function EditExpenseScreen() {
             textAlignVertical="top"
           />
 
-          {/* Recurring */}
-          <View style={[styles.recurringRow, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <View style={styles.recurringLeft}>
-              <Ionicons name="repeat" size={20} color={theme.text} />
-              <Text style={[styles.recurringTitle, { color: theme.text, marginLeft: 12 }]}>Recurring</Text>
-            </View>
-            <Switch
-              value={isRecurring}
-              onValueChange={setIsRecurring}
-              trackColor={{ false: theme.border, true: theme.primary }}
-              thumbColor={isRecurring ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
-            />
-          </View>
-
-          {isRecurring && (
-            <View style={styles.intervalRow}>
-              {RECURRENCE_OPTIONS.map((opt) => (
-                <TouchableOpacity
-                  key={opt.value}
-                  style={[styles.intervalChip, {
-                    backgroundColor: recurrenceInterval === opt.value ? theme.primary : theme.surfaceElevated,
-                    borderColor: recurrenceInterval === opt.value ? theme.primary : theme.border,
-                  }]}
-                  onPress={() => setRecurrenceInterval(opt.value)}
-                >
-                  <Text style={[styles.intervalText, {
-                    color: recurrenceInterval === opt.value ? (isDark ? '#000000' : '#FFFFFF') : theme.textSecondary,
-                  }]}>
-                    {opt.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
           {/* Update Button */}
           <TouchableOpacity
             style={[
@@ -324,12 +281,6 @@ const styles = StyleSheet.create({
   catIcon: { width: 36, height: 36, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   selectText: { fontSize: 15, fontWeight: '600' },
   notesInput: { borderRadius: 14, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14, fontSize: 15, marginBottom: 20, minHeight: 80, borderWidth: 1 },
-  recurringRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, marginBottom: 12, borderWidth: 1 },
-  recurringLeft: { flexDirection: 'row', alignItems: 'center' },
-  recurringTitle: { fontSize: 15, fontWeight: '600' },
-  intervalRow: { flexDirection: 'row', gap: 8, marginBottom: 24 },
-  intervalChip: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center', borderWidth: 1 },
-  intervalText: { fontSize: 13, fontWeight: '600' },
   updateBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 18, borderRadius: 16, marginTop: 12, gap: 8 },
   updateBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
   deleteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 16, borderRadius: 16, marginTop: 12, borderWidth: 1.5, gap: 8 },

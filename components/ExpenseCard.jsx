@@ -152,21 +152,11 @@ export default function ExpenseCard({ expense, onPress, onDelete, showDate = tru
             <Text style={[styles.category, { color: theme.text }]} numberOfLines={1}>
               {expense.category_name}
             </Text>
-            {(showDate || expense.is_recurring === 1) && (
+            {showDate && (
               <View style={styles.metaRow}>
-                {showDate && (
-                  <Text style={[styles.date, { color: theme.textSecondary }]}>
-                    {formatTransactionDate(expense.date)}
-                  </Text>
-                )}
-                {expense.is_recurring === 1 && (
-                  <View style={[styles.recurringBadge, { backgroundColor: theme.surfaceElevated, borderColor: theme.border, borderWidth: 1 }]}>
-                    <Ionicons name="repeat" size={10} color={theme.textSecondary} />
-                    <Text style={[styles.recurringText, { color: theme.textSecondary }]}>
-                      {expense.recurrence_interval}
-                    </Text>
-                  </View>
-                )}
+                <Text style={[styles.date, { color: theme.textSecondary }]}>
+                  {formatTransactionDate(expense.date)}
+                </Text>
               </View>
             )}
             {expense.notes ? (
@@ -252,19 +242,6 @@ const styles = StyleSheet.create({
   },
   date: {
     fontSize: 12,
-  },
-  recurringBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    gap: 3,
-  },
-  recurringText: {
-    fontSize: 10,
-    fontWeight: '600',
-    textTransform: 'capitalize',
   },
   notes: {
     fontSize: 12,

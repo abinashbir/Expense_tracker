@@ -231,8 +231,8 @@ export function ExpenseProvider({ children }) {
 
   const saveTotalMonthlyBudget = useCallback(async (amount) => {
     await queries.setTotalMonthlyBudget(db, state.selectedMonth, amount);
-    await loadTotalMonthlyBudget();
-  }, [db, state.selectedMonth, loadTotalMonthlyBudget]);
+    await Promise.all([loadTotalMonthlyBudget(), loadCarriedForwardBudget()]);
+  }, [db, state.selectedMonth, loadTotalMonthlyBudget, loadCarriedForwardBudget]);
 
   const removeBudget = useCallback(async (categoryId) => {
     await queries.deleteBudget(db, categoryId, state.selectedMonth);
@@ -250,6 +250,11 @@ export function ExpenseProvider({ children }) {
   const clearFilters = useCallback(() => {
     dispatch({ type: ACTIONS.CLEAR_FILTERS });
   }, []);
+
+  const clearAllUserData = useCallback(async () => {
+    await queries.clearAllUserData(db);
+    await loadAllData();
+  }, [db, loadAllData]);
 
   const refreshData = useCallback(async () => {
     await loadAllData();
@@ -273,6 +278,7 @@ export function ExpenseProvider({ children }) {
         setSelectedMonth,
         setFilters,
         clearFilters,
+        clearAllUserData,
         refreshData,
         db,
       }}

@@ -18,7 +18,7 @@ const SLIDES = [
     decorColors: ['#333333', '#4D4D4D', '#666666'],
     title: 'Track Every Rupee',
     description:
-      'Effortlessly log your daily expenses with crisp category icons, notes, and recurring tracking. Know exactly where your money goes.',
+      'Effortlessly log your daily expenses with crisp category icons and notes. Know exactly where your money goes.',
   },
   {
     id: '2',

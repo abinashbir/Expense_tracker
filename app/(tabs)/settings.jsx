@@ -30,7 +30,7 @@ export default function SettingsScreen() {
   const { currency, setCurrency, reloadSettings } = useSettings();
   const {
     categories, budgets, addCategory, deleteCategory,
-    saveBudget, removeBudget, selectedMonth, refreshData,
+    saveBudget, removeBudget, selectedMonth, refreshData, clearAllUserData,
   } = useExpenses();
 
   const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
@@ -89,6 +89,29 @@ export default function SettingsScreen() {
       console.error('Restore failed:', e);
       Alert.alert('Restore Failed', e.message || 'The selected backup could not be restored.');
     }
+  };
+
+  const handleDeleteAllData = () => {
+    Alert.alert(
+      'Delete All Data?',
+      'This permanently deletes all expense and income transactions, category budgets, monthly budgets, custom categories, and carried-forward budget history. Built-in categories and app preferences will remain. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete All Data',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await clearAllUserData();
+              Alert.alert('Data Deleted', 'Your financial data has been removed. Built-in categories and app preferences were kept.');
+            } catch (error) {
+              console.error('Failed to delete all user data:', error);
+              Alert.alert('Delete Failed', error.message || 'Your data could not be deleted.');
+            }
+          },
+        },
+      ]
+    );
   };
 
   // Add category
@@ -152,7 +175,7 @@ export default function SettingsScreen() {
     Alert.alert('Reminder Enabled', 'You will receive a daily reminder at 8:00 PM.');
   };
 
-  const SettingsRow = ({ icon, title, subtitle, right, onPress, last }) => (
+  const SettingsRow = ({ icon, title, subtitle, right, onPress, last, danger = false }) => (
     <TouchableOpacity
       style={[
         styles.settingsRow,
@@ -163,10 +186,10 @@ export default function SettingsScreen() {
       activeOpacity={onPress ? 0.7 : 1}
     >
       <View style={[styles.settingsIconWrap, { backgroundColor: theme.surfaceElevated, borderColor: theme.border, borderWidth: 1 }]}>
-        <Ionicons name={icon} size={18} color={theme.text} />
+        <Ionicons name={icon} size={18} color={danger ? theme.danger : theme.text} />
       </View>
       <View style={styles.settingsInfo}>
-        <Text style={[styles.settingsTitle, { color: theme.text }]}>{title}</Text>
+        <Text style={[styles.settingsTitle, { color: danger ? theme.danger : theme.text }]}>{title}</Text>
         {subtitle && <Text style={[styles.settingsSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>}
       </View>
       {right || (onPress && <Ionicons name="chevron-forward" size={16} color={theme.textTertiary} />)}
@@ -253,6 +276,13 @@ export default function SettingsScreen() {
             title="Restore Data"
             subtitle="Import a JSON backup"
             onPress={handleRestoreBackup}
+          />
+          <SettingsRow
+            icon="trash-outline"
+            title="Delete All Data"
+            subtitle="Remove transactions, budgets, custom categories, and rollover history"
+            onPress={handleDeleteAllData}
+            danger
             last
           />
         </View>
