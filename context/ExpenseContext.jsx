@@ -3,6 +3,9 @@ import { AppState } from 'react-native';
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef } from 'react';
 import * as queries from '../db/queries';
 import { getCurrentMonth } from '../utils/formatters';
+import { subscribeToIncomingSms } from '../utils/sms/nativeBridge';
+import { syncPendingAndRecentSms } from '../utils/sms/smsSync';
+import { useSettings } from './SettingsContext';
 
 // Action types
 const ACTIONS = {
@@ -19,6 +22,7 @@ const ACTIONS = {
   SET_LOADING: 'SET_LOADING',
   SET_FILTERS: 'SET_FILTERS',
   CLEAR_FILTERS: 'CLEAR_FILTERS',
+  SET_PENDING_REVIEW_COUNT: 'SET_PENDING_REVIEW_COUNT',
 };
 
 const initialState = {
@@ -34,6 +38,7 @@ const initialState = {
   selectedMonth: getCurrentMonth(),
   loading: true,
   filters: {},
+  pendingReviewCount: 0,
 };
 
 function reducer(state, action) {
@@ -64,6 +69,8 @@ function reducer(state, action) {
       return { ...state, filters: action.payload };
     case ACTIONS.CLEAR_FILTERS:
       return { ...state, filters: {} };
+    case ACTIONS.SET_PENDING_REVIEW_COUNT:
+      return { ...state, pendingReviewCount: action.payload };
     default:
       return state;
   }
@@ -73,8 +80,10 @@ const ExpenseContext = createContext(null);
 
 export function ExpenseProvider({ children }) {
   const db = useSQLiteContext();
+  const { smsSettings, reloadSettings } = useSettings();
   const [state, dispatch] = useReducer(reducer, initialState);
   const activeMonthRef = useRef(getCurrentMonth());
+  const syncingSmsRef = useRef(false);
 
   const loadExpenses = useCallback(async () => {
     const filters = {
@@ -126,6 +135,11 @@ export function ExpenseProvider({ children }) {
     dispatch({ type: ACTIONS.SET_CATEGORY_BREAKDOWN, payload: breakdown });
   }, [db, state.selectedMonth]);
 
+  const loadPendingReviewCount = useCallback(async () => {
+    const count = await queries.getPendingSmsReviewCount(db);
+    dispatch({ type: ACTIONS.SET_PENDING_REVIEW_COUNT, payload: count });
+  }, [db]);
+
   const loadAllData = useCallback(async () => {
     dispatch({ type: ACTIONS.SET_LOADING, payload: true });
     try {
@@ -139,6 +153,7 @@ export function ExpenseProvider({ children }) {
         loadTotalMonthlyBudget(),
         loadCarriedForwardBudget(),
         loadCategoryBreakdown(),
+        loadPendingReviewCount(),
       ]);
     } catch (e) {
       console.error('Failed to load data:', e);
@@ -154,30 +169,64 @@ export function ExpenseProvider({ children }) {
     loadTotalMonthlyBudget,
     loadCarriedForwardBudget,
     loadCategoryBreakdown,
+    loadPendingReviewCount,
   ]);
+
+  const syncPendingSmsNow = useCallback(async () => {
+    if (syncingSmsRef.current) return null;
+    syncingSmsRef.current = true;
+    try {
+      const result = await syncPendingAndRecentSms(db);
+      if (result && (result.importedExpenses > 0 || result.importedIncomes > 0 || result.flaggedForReview > 0)) {
+        await Promise.all([loadAllData(), reloadSettings()]);
+      }
+      return result;
+    } catch (e) {
+      console.error('SMS sync error:', e);
+      return null;
+    } finally {
+      syncingSmsRef.current = false;
+    }
+  }, [db, loadAllData, reloadSettings]);
 
   // Reload whenever the selected month or active filters change.
   useEffect(() => {
     loadAllData();
   }, [loadAllData]);
 
-  // Also catch a month transition while the app remained in the background.
+  // Drain any background SMS when tracking is enabled or app launches.
+  useEffect(() => {
+    if (!smsSettings.trackingEnabled) return;
+    syncPendingSmsNow();
+    const unsubscribe = subscribeToIncomingSms(() => {
+      syncPendingSmsNow();
+    });
+    return unsubscribe;
+  }, [smsSettings.trackingEnabled, syncPendingSmsNow]);
+
+  // Catch month transitions and incoming background SMS when returning to foreground.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', async (nextState) => {
+      if (nextState !== 'active') return;
       const currentMonth = getCurrentMonth();
-      if (nextState !== 'active' || currentMonth === activeMonthRef.current) return;
 
-      try {
-        await queries.processMonthlyBudgetRollovers(db, currentMonth);
-        activeMonthRef.current = currentMonth;
-        await loadAllData();
-      } catch (error) {
-        console.error('Failed to process monthly budget rollover:', error);
+      if (currentMonth !== activeMonthRef.current) {
+        try {
+          await queries.processMonthlyBudgetRollovers(db, currentMonth);
+          activeMonthRef.current = currentMonth;
+          await loadAllData();
+        } catch (error) {
+          console.error('Failed to process monthly budget rollover:', error);
+        }
+      }
+
+      if (smsSettings.trackingEnabled) {
+        await syncPendingSmsNow();
       }
     });
 
     return () => subscription.remove();
-  }, [db, loadAllData]);
+  }, [db, loadAllData, smsSettings.trackingEnabled, syncPendingSmsNow]);
 
   // CRUD Actions
   const addExpense = useCallback(async (expense) => {
@@ -280,6 +329,8 @@ export function ExpenseProvider({ children }) {
         clearFilters,
         clearAllUserData,
         refreshData,
+        syncPendingSmsNow,
+        loadPendingReviewCount,
         db,
       }}
     >

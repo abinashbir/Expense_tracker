@@ -15,6 +15,10 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import SmsImportModal from '../../components/SmsImportModal';
+import SmsRationaleModal from '../../components/SmsRationaleModal';
+import SmsReviewModal from '../../components/SmsReviewModal';
+import SupportedBanksModal from '../../components/SupportedBanksModal';
 import { useExpenses } from '../../context/ExpenseContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -23,14 +27,16 @@ import { CATEGORY_COLORS, CATEGORY_ICONS, CURRENCIES } from '../../utils/constan
 import { exportCSV } from '../../utils/csvExport';
 import { formatCurrency } from '../../utils/formatters';
 import { requestNotificationPermissions, scheduleDailyReminder } from '../../utils/notifications';
+import { getSmsPermissionStatus, isSmsNativeSupported, requestSmsPermissions } from '../../utils/sms/nativeBridge';
 
 export default function SettingsScreen() {
   const db = useSQLiteContext();
   const { theme, isDark, mode, setThemeMode, toggleTheme, reloadTheme } = useTheme();
-  const { currency, setCurrency, reloadSettings } = useSettings();
+  const { currency, setCurrency, smsSettings, updateSmsSetting, reloadSettings } = useSettings();
   const {
     categories, budgets, addCategory, deleteCategory,
     saveBudget, removeBudget, selectedMonth, refreshData, clearAllUserData,
+    pendingReviewCount, syncPendingSmsNow,
   } = useExpenses();
 
   const [showCurrencyPicker, setShowCurrencyPicker] = useState(false);
@@ -38,6 +44,10 @@ export default function SettingsScreen() {
   const [showBudgetManager, setShowBudgetManager] = useState(false);
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [showBudgetInput, setShowBudgetInput] = useState(null);
+  const [showSmsRationale, setShowSmsRationale] = useState(false);
+  const [showSmsImport, setShowSmsImport] = useState(false);
+  const [showSmsReview, setShowSmsReview] = useState(false);
+  const [showSupportedBanks, setShowSupportedBanks] = useState(false);
   const [newCatName, setNewCatName] = useState('');
   const [newCatIcon, setNewCatIcon] = useState('ellipsis-horizontal');
   const [newCatColor, setNewCatColor] = useState('#888888');
@@ -175,6 +185,83 @@ export default function SettingsScreen() {
     Alert.alert('Reminder Enabled', 'You will receive a daily reminder at 8:00 PM.');
   };
 
+  const handleToggleAutoTracking = async (enabled) => {
+    if (!enabled) {
+      await updateSmsSetting('trackingEnabled', false);
+      return;
+    }
+
+    if (!isSmsNativeSupported()) {
+      Alert.alert(
+        'Android Build Required',
+        'Automatic SMS tracking requires an Android native build with SMS permissions.'
+      );
+      return;
+    }
+
+    const perm = await getSmsPermissionStatus();
+    if (perm.readSms && perm.receiveSms) {
+      await updateSmsSetting('trackingEnabled', true);
+      if (smsSettings.notificationsEnabled) {
+        await requestNotificationPermissions();
+      }
+      await syncPendingSmsNow();
+      return;
+    }
+
+    setShowSmsRationale(true);
+  };
+
+  const handleConfirmTrackingRationale = async () => {
+    setShowSmsRationale(false);
+    const result = await requestSmsPermissions();
+    if (!result.granted) {
+      await updateSmsSetting('trackingEnabled', false);
+      Alert.alert(
+        'Permission Denied',
+        'READ_SMS and RECEIVE_SMS permissions are required for automatic tracking. ExpenseTracker will continue working normally with manual entry.'
+      );
+      return;
+    }
+
+    await updateSmsSetting('trackingEnabled', true);
+    if (smsSettings.notificationsEnabled) {
+      await requestNotificationPermissions();
+    }
+    await syncPendingSmsNow();
+  };
+
+  const handleToggleSmsNotifications = async (enabled) => {
+    if (enabled) {
+      const granted = await requestNotificationPermissions();
+      if (!granted) {
+        Alert.alert('Notifications Disabled', 'Please allow notifications in Android settings.');
+        return;
+      }
+    }
+    await updateSmsSetting('notificationsEnabled', enabled);
+  };
+
+  const formatLastSyncSubtitle = () => {
+    if (!smsSettings.lastSyncAt) {
+      return smsSettings.trackingEnabled
+        ? 'Listening for bank SMS • Tap to check now'
+        : 'No imports or detections yet';
+    }
+    const dt = new Date(smsSettings.lastSyncAt);
+    const datePart = Number.isNaN(dt.getTime())
+      ? smsSettings.lastSyncAt
+      : dt.toLocaleString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+    return smsSettings.lastSyncSummary
+      ? `${smsSettings.lastSyncSummary} (${datePart})`
+      : `Last updated ${datePart}`;
+  };
+
   const SettingsRow = ({ icon, title, subtitle, right, onPress, last, danger = false }) => (
     <TouchableOpacity
       style={[
@@ -244,6 +331,97 @@ export default function SettingsScreen() {
           />
         </View>
 
+        {/* Automatic Transaction Tracking */}
+        <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>Automatic Transaction Tracking</Text>
+        <View style={[styles.section, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <SettingsRow
+            icon="mail-unread-outline"
+            title="Enable Automatic Tracking"
+            subtitle={smsSettings.trackingEnabled ? 'Detecting bank SMS locally on device' : 'Off • Tap to enable local SMS detection'}
+            right={
+              <Switch
+                value={smsSettings.trackingEnabled}
+                onValueChange={handleToggleAutoTracking}
+                trackColor={{ false: theme.border, true: theme.primary }}
+                thumbColor={smsSettings.trackingEnabled ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
+              />
+            }
+          />
+          <SettingsRow
+            icon="arrow-down-circle-outline"
+            title="Automatically Record Expenses"
+            subtitle="Log debit UPI & card alerts to monthly budget"
+            right={
+              <Switch
+                value={smsSettings.autoRecordExpenses}
+                onValueChange={(val) => updateSmsSetting('autoRecordExpenses', val)}
+                trackColor={{ false: theme.border, true: theme.primary }}
+                thumbColor={smsSettings.autoRecordExpenses ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
+              />
+            }
+          />
+          <SettingsRow
+            icon="arrow-up-circle-outline"
+            title="Automatically Record Income"
+            subtitle="Log credit alerts to available balance"
+            right={
+              <Switch
+                value={smsSettings.autoRecordIncome}
+                onValueChange={(val) => updateSmsSetting('autoRecordIncome', val)}
+                trackColor={{ false: theme.border, true: theme.primary }}
+                thumbColor={smsSettings.autoRecordIncome ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
+              />
+            }
+          />
+          <SettingsRow
+            icon="notifications-outline"
+            title="Transaction Detection Alerts"
+            subtitle="Notify when an SMS transaction is detected"
+            right={
+              <Switch
+                value={smsSettings.notificationsEnabled}
+                onValueChange={handleToggleSmsNotifications}
+                trackColor={{ false: theme.border, true: theme.primary }}
+                thumbColor={smsSettings.notificationsEnabled ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
+              />
+            }
+          />
+          <SettingsRow
+            icon="time-outline"
+            title="Import Past Transactions"
+            subtitle="Scan & preview historical bank SMS"
+            onPress={() => setShowSmsImport(true)}
+          />
+          <SettingsRow
+            icon="business-outline"
+            title="Manage Supported Banks"
+            subtitle={`${(smsSettings.supportedBanks || ['SBI']).length} active (${(smsSettings.supportedBanks || ['SBI']).join(', ') || 'None'})`}
+            onPress={() => setShowSupportedBanks(true)}
+          />
+          <SettingsRow
+            icon="eye-outline"
+            title="Review Detected Transactions"
+            subtitle={pendingReviewCount > 0 ? `${pendingReviewCount} pending item${pendingReviewCount === 1 ? '' : 's'} to review` : 'No flagged transactions pending'}
+            right={
+              pendingReviewCount > 0 ? (
+                <View style={[styles.badgePill, { backgroundColor: theme.primary }]}>
+                  <Text style={[styles.badgePillText, { color: isDark ? '#000000' : '#FFFFFF' }]}>
+                    {pendingReviewCount}
+                  </Text>
+                </View>
+              ) : null
+            }
+            onPress={() => setShowSmsReview(true)}
+          />
+          <SettingsRow
+            icon="pulse-outline"
+            title="Last Detection / Import Status"
+            subtitle={formatLastSyncSubtitle()}
+            onPress={smsSettings.trackingEnabled ? syncPendingSmsNow : undefined}
+            last
+          />
+        </View>
+
         {/* Data Management */}
         <Text style={[styles.sectionLabel, { color: theme.textSecondary }]}>Data Management</Text>
         <View style={[styles.section, { backgroundColor: theme.surface, borderColor: theme.border }]}>
@@ -293,7 +471,7 @@ export default function SettingsScreen() {
           <SettingsRow
             icon="information-circle"
             title="Version"
-            subtitle="1.0.2"
+            subtitle="1.0.9"
             last
           />
         </View>
@@ -504,6 +682,28 @@ export default function SettingsScreen() {
           </View>
         </View>
       </Modal>
+
+      <SmsRationaleModal
+        visible={showSmsRationale}
+        mode="tracking"
+        onCancel={() => setShowSmsRationale(false)}
+        onConfirm={handleConfirmTrackingRationale}
+      />
+
+      <SmsImportModal
+        visible={showSmsImport}
+        onClose={() => setShowSmsImport(false)}
+      />
+
+      <SmsReviewModal
+        visible={showSmsReview}
+        onClose={() => setShowSmsReview(false)}
+      />
+
+      <SupportedBanksModal
+        visible={showSupportedBanks}
+        onClose={() => setShowSupportedBanks(false)}
+      />
     </SafeAreaView>
   );
 }
@@ -519,6 +719,8 @@ const styles = StyleSheet.create({
   settingsInfo: { flex: 1 },
   settingsTitle: { fontSize: 15, fontWeight: '600' },
   settingsSubtitle: { fontSize: 12, marginTop: 2 },
+  badgePill: { minWidth: 24, height: 24, borderRadius: 12, paddingHorizontal: 8, justifyContent: 'center', alignItems: 'center', marginRight: 6 },
+  badgePillText: { fontSize: 12, fontWeight: '700' },
   footerText: { textAlign: 'center', fontSize: 13, marginTop: 20, marginBottom: 20 },
 
   // Modal

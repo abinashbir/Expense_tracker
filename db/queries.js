@@ -1,3 +1,5 @@
+import { getCurrentMonth } from '../utils/formatters';
+
 // =====================================================
 // EXPENSE QUERIES
 // =====================================================
@@ -64,24 +66,50 @@ export async function getExpenseById(db, id) {
 }
 
 /**
- * Add a new expense
+ * Add a new expense (manual or SMS-detected)
  */
-export async function addExpense(db, expense) {
+export async function addExpense(db, expense, options = {}) {
   const result = await db.runAsync(
-    `INSERT INTO expenses (amount, category_id, date, notes)
-     VALUES (?, ?, ?, ?)`,
-    [expense.amount, expense.category_id, expense.date, expense.notes || '']
+    `INSERT INTO expenses (
+      amount, category_id, date, notes,
+      source, upi_ref, bank_name, account_masked, payment_method,
+      counterparty, sms_fingerprint, import_timestamp, review_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      expense.amount,
+      expense.category_id,
+      expense.date,
+      expense.notes || '',
+      expense.source || 'manual',
+      expense.upi_ref || null,
+      expense.bank_name || null,
+      expense.account_masked || null,
+      expense.payment_method || null,
+      expense.counterparty || null,
+      expense.sms_fingerprint || null,
+      expense.import_timestamp || null,
+      expense.review_status || null,
+    ]
   );
+
+  const txMonth = typeof expense.date === 'string' ? expense.date.slice(0, 7) : '';
+  const currentMonth = options.currentMonth || getCurrentMonth();
+  if (!options.skipRolloverRecalc && txMonth && txMonth < currentMonth) {
+    await recalculateBudgetRollovers(db, currentMonth, txMonth);
+  }
+
   return result.lastInsertRowId;
 }
 
 /**
  * Update an existing expense
  */
-export async function updateExpense(db, id, expense) {
+export async function updateExpense(db, id, expense, options = {}) {
+  const existing = await db.getFirstAsync('SELECT date FROM expenses WHERE id = ?', [id]);
   await db.runAsync(
     `UPDATE expenses SET
       amount = ?, category_id = ?, date = ?, notes = ?,
+      review_status = COALESCE(?, review_status),
       updated_at = datetime('now')
      WHERE id = ?`,
     [
@@ -89,16 +117,48 @@ export async function updateExpense(db, id, expense) {
       expense.category_id,
       expense.date,
       expense.notes || '',
+      expense.review_status ?? null,
       id,
     ]
   );
+
+  const currentMonth = options.currentMonth || getCurrentMonth();
+  const oldMonth = existing?.date ? existing.date.slice(0, 7) : '';
+  const newMonth = typeof expense.date === 'string' ? expense.date.slice(0, 7) : '';
+  const affectedMonths = [oldMonth, newMonth].filter((m) => m && m < currentMonth).sort();
+  if (!options.skipRolloverRecalc && affectedMonths.length > 0) {
+    await recalculateBudgetRollovers(db, currentMonth, affectedMonths[0]);
+  }
 }
 
 /**
- * Delete an expense
+ * Delete an expense and remember deleted SMS fingerprints so they are not recreated
  */
-export async function deleteExpense(db, id) {
-  await db.runAsync('DELETE FROM expenses WHERE id = ?', [id]);
+export async function deleteExpense(db, id, options = {}) {
+  let deletedRow = null;
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    deletedRow = await tx.getFirstAsync(
+      'SELECT id, amount, date, source, sms_fingerprint, upi_ref FROM expenses WHERE id = ?',
+      [id]
+    );
+    if (deletedRow && (deletedRow.source === 'sms' || deletedRow.sms_fingerprint)) {
+      if (deletedRow.sms_fingerprint) {
+        await tx.runAsync(
+          `INSERT OR IGNORE INTO deleted_sms_transactions
+            (sms_fingerprint, upi_ref, tx_type, amount, tx_date)
+           VALUES (?, ?, 'debit', ?, ?)`,
+          [deletedRow.sms_fingerprint, deletedRow.upi_ref || null, deletedRow.amount, deletedRow.date]
+        );
+      }
+    }
+    await tx.runAsync('DELETE FROM expenses WHERE id = ?', [id]);
+  });
+
+  const txMonth = deletedRow?.date ? deletedRow.date.slice(0, 7) : '';
+  const currentMonth = options.currentMonth || getCurrentMonth();
+  if (!options.skipRolloverRecalc && txMonth && txMonth < currentMonth) {
+    await recalculateBudgetRollovers(db, currentMonth, txMonth);
+  }
 }
 
 // =====================================================
@@ -130,9 +190,26 @@ export async function getMonthlyIncome(db, yearMonth) {
 
 export async function addIncome(db, income) {
   const result = await db.runAsync(
-    `INSERT INTO incomes (amount, date, source, notes)
-     VALUES (?, ?, ?, ?)`,
-    [income.amount, income.date, income.source || '', income.notes || '']
+    `INSERT INTO incomes (
+      amount, date, source, notes,
+      source_type, upi_ref, bank_name, account_masked, payment_method,
+      counterparty, sms_fingerprint, import_timestamp, review_status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      income.amount,
+      income.date,
+      income.source || '',
+      income.notes || '',
+      income.source_type || 'manual',
+      income.upi_ref || null,
+      income.bank_name || null,
+      income.account_masked || null,
+      income.payment_method || null,
+      income.counterparty || null,
+      income.sms_fingerprint || null,
+      income.import_timestamp || null,
+      income.review_status || null,
+    ]
   );
   return result.lastInsertRowId;
 }
@@ -164,16 +241,42 @@ export async function getIncomeById(db, id) {
  */
 export async function updateIncome(db, id, income) {
   await db.runAsync(
-    `UPDATE incomes SET amount = ?, date = ?, source = ?, notes = ? WHERE id = ?`,
-    [income.amount, income.date, income.source || '', income.notes || '', id]
+    `UPDATE incomes SET
+      amount = ?, date = ?, source = ?, notes = ?,
+      review_status = COALESCE(?, review_status)
+     WHERE id = ?`,
+    [
+      income.amount,
+      income.date,
+      income.source || '',
+      income.notes || '',
+      income.review_status ?? null,
+      id,
+    ]
   );
 }
 
 /**
- * Delete an income
+ * Delete an income and remember deleted SMS fingerprints so they are not recreated
  */
 export async function deleteIncome(db, id) {
-  await db.runAsync('DELETE FROM incomes WHERE id = ?', [id]);
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    const deletedRow = await tx.getFirstAsync(
+      'SELECT id, amount, date, source_type, sms_fingerprint, upi_ref FROM incomes WHERE id = ?',
+      [id]
+    );
+    if (deletedRow && (deletedRow.source_type === 'sms' || deletedRow.sms_fingerprint)) {
+      if (deletedRow.sms_fingerprint) {
+        await tx.runAsync(
+          `INSERT OR IGNORE INTO deleted_sms_transactions
+            (sms_fingerprint, upi_ref, tx_type, amount, tx_date)
+           VALUES (?, ?, 'credit', ?, ?)`,
+          [deletedRow.sms_fingerprint, deletedRow.upi_ref || null, deletedRow.amount, deletedRow.date]
+        );
+      }
+    }
+    await tx.runAsync('DELETE FROM incomes WHERE id = ?', [id]);
+  });
 }
 
 /**
@@ -352,12 +455,21 @@ export async function clearAllUserData(db) {
     await tx.runAsync('DELETE FROM incomes');
     await tx.runAsync('DELETE FROM budgets');
     await tx.runAsync('DELETE FROM monthly_budget_rollovers');
+    await tx.runAsync('DELETE FROM sms_review_items');
+    await tx.runAsync('DELETE FROM deleted_sms_transactions');
+    await tx.runAsync('DELETE FROM merchant_category_rules');
     await tx.runAsync('DELETE FROM categories WHERE is_default = 0');
     await tx.runAsync(
       "DELETE FROM settings WHERE key GLOB 'budget_[0-9][0-9][0-9][0-9]-[0-9][0-9]'"
     );
     await tx.runAsync(
       "DELETE FROM settings WHERE key GLOB 'budget_carry_forward_disabled_[0-9][0-9][0-9][0-9]-[0-9][0-9]'"
+    );
+    await tx.runAsync(
+      "UPDATE settings SET value = '' WHERE key IN ('sms_last_sync_at', 'sms_last_sync_summary')"
+    );
+    await tx.runAsync(
+      "UPDATE settings SET value = '0' WHERE key = 'sms_last_processed_ts'"
     );
   });
 }
@@ -408,6 +520,82 @@ export async function getMonthlyCarriedForwardBudget(db, yearMonth) {
   return result?.carried_forward ?? 0;
 }
 
+async function computeRolloversInTx(tx, currentMonth, { fromMonth = null, forceRecalculate = false } = {}) {
+  const earliest = await tx.getFirstAsync(`
+    SELECT MIN(month) AS month FROM (
+      SELECT substr(date, 1, 7) AS month FROM expenses
+      UNION ALL
+      SELECT substr(key, 8, 7) AS month FROM settings
+        WHERE key GLOB 'budget_[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+      UNION ALL
+      SELECT source_month AS month FROM monthly_budget_rollovers
+    )
+  `);
+  if (!earliest?.month) {
+    if (forceRecalculate) {
+      await tx.runAsync('DELETE FROM monthly_budget_rollovers');
+    }
+    return;
+  }
+
+  const endMonth = previousMonth(currentMonth);
+  let sourceMonth = earliest.month;
+  if (fromMonth && /^\d{4}-\d{2}$/.test(fromMonth) && fromMonth > earliest.month) {
+    sourceMonth = fromMonth;
+  }
+
+  while (sourceMonth <= endMonth) {
+    const existing = await tx.getFirstAsync(
+      'SELECT carried_forward FROM monthly_budget_rollovers WHERE source_month = ?',
+      [sourceMonth]
+    );
+
+    if (forceRecalculate || !existing) {
+      const carriedInRow = await tx.getFirstAsync(
+        'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
+        [sourceMonth]
+      );
+      const carryDisabled = await tx.getFirstAsync(
+        'SELECT value FROM settings WHERE key = ?',
+        [`budget_carry_forward_disabled_${sourceMonth}`]
+      );
+      const regularRow = await tx.getFirstAsync(
+        'SELECT value FROM settings WHERE key = ?',
+        [`budget_${sourceMonth}`]
+      );
+      const expenseRow = await tx.getFirstAsync(
+        `SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE date LIKE ?`,
+        [`${sourceMonth}%`]
+      );
+      const regularBudget = Math.max(0, Number.parseFloat(regularRow?.value) || 0);
+      const carriedIn = carryDisabled?.value === 'true'
+        ? 0
+        : Math.max(0, Number(carriedInRow?.carried_forward) || 0);
+      const expenses = Number(expenseRow?.total) || 0;
+      const remaining = Math.max(0, regularBudget + carriedIn - expenses);
+      const carriedForward = remaining > 0 ? remaining : 0;
+      const targetMonth = nextMonth(sourceMonth);
+
+      await tx.runAsync(
+        `INSERT INTO monthly_budget_rollovers
+          (source_month, target_month, regular_budget, carried_in, expenses, remaining, carried_forward)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(source_month) DO UPDATE SET
+           target_month = excluded.target_month,
+           regular_budget = excluded.regular_budget,
+           carried_in = excluded.carried_in,
+           expenses = excluded.expenses,
+           remaining = excluded.remaining,
+           carried_forward = excluded.carried_forward,
+           processed_at = datetime('now')`,
+        [sourceMonth, targetMonth, regularBudget, carriedIn, expenses, remaining, carriedForward]
+      );
+    }
+
+    sourceMonth = nextMonth(sourceMonth);
+  }
+}
+
 /**
  * Close every completed month through the month before currentMonth. This is
  * safe to run on every startup: each source month is recorded transactionally
@@ -417,63 +605,20 @@ export async function processMonthlyBudgetRollovers(db, currentMonth) {
   if (!/^\d{4}-\d{2}$/.test(currentMonth || '')) return;
 
   await db.withExclusiveTransactionAsync(async (tx) => {
-    const earliest = await tx.getFirstAsync(`
-      SELECT MIN(month) AS month FROM (
-        SELECT substr(date, 1, 7) AS month FROM expenses
-        UNION ALL
-        SELECT substr(key, 8, 7) AS month FROM settings
-          WHERE key GLOB 'budget_[0-9][0-9][0-9][0-9]-[0-9][0-9]'
-        UNION ALL
-        SELECT source_month AS month FROM monthly_budget_rollovers
-      )
-    `);
-    if (!earliest?.month) return;
+    await computeRolloversInTx(tx, currentMonth, { forceRecalculate: false });
+  });
+}
 
-    const endMonth = previousMonth(currentMonth);
-    let sourceMonth = earliest.month;
+/**
+ * Recalculate completed monthly budget rollovers from `fromMonth` (or earliest)
+ * through the month before `currentMonth`. Used after historical SMS imports or
+ * edits/deletions of past-month expenses so rollovers never double-count or go stale.
+ */
+export async function recalculateBudgetRollovers(db, currentMonth, fromMonth = null) {
+  if (!/^\d{4}-\d{2}$/.test(currentMonth || '')) return;
 
-    while (sourceMonth <= endMonth) {
-      const existing = await tx.getFirstAsync(
-        'SELECT carried_forward FROM monthly_budget_rollovers WHERE source_month = ?',
-        [sourceMonth]
-      );
-
-      if (!existing) {
-        const carriedInRow = await tx.getFirstAsync(
-          'SELECT carried_forward FROM monthly_budget_rollovers WHERE target_month = ?',
-          [sourceMonth]
-        );
-        const carryDisabled = await tx.getFirstAsync(
-          'SELECT value FROM settings WHERE key = ?',
-          [`budget_carry_forward_disabled_${sourceMonth}`]
-        );
-        const regularRow = await tx.getFirstAsync(
-          'SELECT value FROM settings WHERE key = ?',
-          [`budget_${sourceMonth}`]
-        );
-        const expenseRow = await tx.getFirstAsync(
-          `SELECT COALESCE(SUM(amount), 0) AS total FROM expenses WHERE date LIKE ?`,
-          [`${sourceMonth}%`]
-        );
-        const regularBudget = Math.max(0, Number.parseFloat(regularRow?.value) || 0);
-        const carriedIn = carryDisabled?.value === 'true'
-          ? 0
-          : Math.max(0, Number(carriedInRow?.carried_forward) || 0);
-        const expenses = Number(expenseRow?.total) || 0;
-        const remaining = Math.max(0, regularBudget + carriedIn - expenses);
-        const carriedForward = remaining > 0 ? remaining : 0;
-        const targetMonth = nextMonth(sourceMonth);
-
-        await tx.runAsync(
-          `INSERT OR IGNORE INTO monthly_budget_rollovers
-            (source_month, target_month, regular_budget, carried_in, expenses, remaining, carried_forward)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [sourceMonth, targetMonth, regularBudget, carriedIn, expenses, remaining, carriedForward]
-        );
-      }
-
-      sourceMonth = nextMonth(sourceMonth);
-    }
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    await computeRolloversInTx(tx, currentMonth, { fromMonth, forceRecalculate: true });
   });
 }
 
@@ -544,8 +689,237 @@ export async function setSetting(db, key, value) {
 }
 
 // =====================================================
-// RECURRING EXPENSE QUERIES
+// SMS TRANSACTION TRACKING QUERIES
 // =====================================================
+
+/**
+ * Get SMS review queue items (pending by default) joined with suggested category info.
+ */
+export async function getSmsReviewItems(db, status = 'pending') {
+  return await db.getAllAsync(
+    `SELECT r.*, c.name as suggested_category_name, c.icon as suggested_category_icon, c.color as suggested_category_color
+     FROM sms_review_items r
+     LEFT JOIN categories c ON r.suggested_category_id = c.id
+     WHERE r.status = ?
+     ORDER BY r.date DESC, r.created_at DESC`,
+    [status]
+  );
+}
+
+/**
+ * Count pending SMS review items.
+ */
+export async function getPendingSmsReviewCount(db) {
+  const row = await db.getFirstAsync(
+    "SELECT COUNT(*) as count FROM sms_review_items WHERE status = 'pending'"
+  );
+  return row?.count ?? 0;
+}
+
+/**
+ * Queue a flagged SMS transaction for user review (idempotent on sms_fingerprint).
+ */
+export async function upsertSmsReviewItem(db, item) {
+  await db.runAsync(
+    `INSERT OR IGNORE INTO sms_review_items (
+      tx_type, transaction_nature, amount, date, time, counterparty,
+      suggested_category_id, bank_name, account_masked, payment_method,
+      upi_ref, sms_fingerprint, review_reason, matched_existing_id, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      item.tx_type,
+      item.transaction_nature,
+      item.amount,
+      item.date,
+      item.time || null,
+      item.counterparty || null,
+      item.suggested_category_id || null,
+      item.bank_name || null,
+      item.account_masked || null,
+      item.payment_method || null,
+      item.upi_ref || null,
+      item.sms_fingerprint,
+      item.review_reason,
+      item.matched_existing_id || null,
+      item.status || 'pending',
+    ]
+  );
+}
+
+/**
+ * Mark a review item as approved or dismissed.
+ */
+export async function resolveSmsReviewItem(db, id, status = 'approved') {
+  await db.runAsync('UPDATE sms_review_items SET status = ? WHERE id = ?', [status, id]);
+}
+
+/**
+ * Dismiss a review item and record its fingerprint so it is not re-queued.
+ */
+export async function dismissSmsReviewItem(db, id) {
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    const row = await tx.getFirstAsync('SELECT * FROM sms_review_items WHERE id = ?', [id]);
+    if (row?.sms_fingerprint) {
+      await tx.runAsync(
+        `INSERT OR IGNORE INTO deleted_sms_transactions
+          (sms_fingerprint, upi_ref, tx_type, amount, tx_date)
+         VALUES (?, ?, ?, ?, ?)`,
+        [row.sms_fingerprint, row.upi_ref || null, row.tx_type, row.amount, row.date]
+      );
+    }
+    await tx.runAsync("UPDATE sms_review_items SET status = 'dismissed' WHERE id = ?", [id]);
+  });
+}
+
+/**
+ * Record a deleted SMS transaction fingerprint manually.
+ */
+export async function recordDeletedSmsTransaction(db, entry) {
+  if (!entry?.sms_fingerprint) return;
+  await db.runAsync(
+    `INSERT OR IGNORE INTO deleted_sms_transactions
+      (sms_fingerprint, upi_ref, tx_type, amount, tx_date)
+     VALUES (?, ?, ?, ?, ?)`,
+    [
+      entry.sms_fingerprint,
+      entry.upi_ref || null,
+      entry.tx_type || null,
+      entry.amount ?? null,
+      entry.tx_date || null,
+    ]
+  );
+}
+
+/**
+ * Check duplicate and deleted status for a parsed SMS transaction.
+ * Returns { status: 'unique' | 'exact_duplicate' | 'deleted' | 'possible_duplicate', matchedId?: number }.
+ */
+export async function checkSmsDuplicateStatus(db, candidate) {
+  const { smsFingerprint, upiRef, type, amount, date } = candidate;
+  const isDebit = type === 'debit';
+  const table = isDebit ? 'expenses' : 'incomes';
+
+  // 1. Deleted previously by user
+  const deletedByFp = await db.getFirstAsync(
+    'SELECT id FROM deleted_sms_transactions WHERE sms_fingerprint = ?',
+    [smsFingerprint]
+  );
+  if (deletedByFp) {
+    return { status: 'deleted', reason: 'fingerprint' };
+  }
+
+  if (upiRef) {
+    const deletedByRef = await db.getFirstAsync(
+      'SELECT id FROM deleted_sms_transactions WHERE upi_ref = ? AND (tx_type = ? OR tx_type IS NULL)',
+      [upiRef, type]
+    );
+    if (deletedByRef) {
+      return { status: 'deleted', reason: 'upi_ref' };
+    }
+  }
+
+  // 2. Exact SMS fingerprint already stored in expenses, incomes, or review queue
+  const existingByFp = await db.getFirstAsync(
+    `SELECT id FROM ${table} WHERE sms_fingerprint = ?`,
+    [smsFingerprint]
+  );
+  if (existingByFp) {
+    return { status: 'exact_duplicate', matchedId: existingByFp.id, reason: 'fingerprint' };
+  }
+
+  const existingInReview = await db.getFirstAsync(
+    'SELECT id, status FROM sms_review_items WHERE sms_fingerprint = ?',
+    [smsFingerprint]
+  );
+  if (existingInReview) {
+    return { status: 'exact_duplicate', matchedId: existingInReview.id, reason: 'review_queue' };
+  }
+
+  // 3. Same UPI ref + same transaction direction (debit vs credit)
+  if (upiRef) {
+    const existingByRef = await db.getFirstAsync(
+      `SELECT id FROM ${table} WHERE upi_ref = ?`,
+      [upiRef]
+    );
+    if (existingByRef) {
+      return { status: 'exact_duplicate', matchedId: existingByRef.id, reason: 'upi_ref' };
+    }
+
+    const reviewByRef = await db.getFirstAsync(
+      'SELECT id FROM sms_review_items WHERE upi_ref = ? AND tx_type = ?',
+      [upiRef, type]
+    );
+    if (reviewByRef) {
+      return { status: 'exact_duplicate', matchedId: reviewByRef.id, reason: 'upi_ref_review' };
+    }
+  }
+
+  // 4. Possible duplicate against an already-recorded transaction (e.g. manual entry)
+  // within +/- 1 day and matching amount (or same SMS imported with different format).
+  if (date && amount > 0) {
+    const prevDay = shiftDateISO(date, -1);
+    const nextDay = shiftDateISO(date, 1);
+    const possible = await db.getFirstAsync(
+      `SELECT id, date, notes FROM ${table}
+       WHERE ABS(amount - ?) < 0.01
+         AND date >= ? AND date <= ?
+       ORDER BY CASE WHEN date = ? THEN 0 ELSE 1 END, id DESC
+       LIMIT 1`,
+      [amount, prevDay, nextDay, date]
+    );
+    if (possible) {
+      return {
+        status: 'possible_duplicate',
+        matchedId: possible.id,
+        matchedDate: possible.date,
+        reason: 'amount_and_date',
+      };
+    }
+  }
+
+  return { status: 'unique' };
+}
+
+function shiftDateISO(dateStr, deltaDays) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Get all user-learned merchant -> category rules.
+ */
+export async function getMerchantCategoryRules(db) {
+  return await db.getAllAsync(
+    `SELECT r.*, c.name as category_name, c.icon as category_icon, c.color as category_color
+     FROM merchant_category_rules r
+     JOIN categories c ON r.category_id = c.id
+     ORDER BY r.updated_at DESC`
+  );
+}
+
+/**
+ * Save or update a merchant -> category preference.
+ */
+export async function upsertMerchantCategoryRule(db, merchantKey, displayName, categoryId) {
+  if (!merchantKey || !categoryId) return;
+  await db.runAsync(
+    `INSERT INTO merchant_category_rules (merchant_key, display_name, category_id, updated_at)
+     VALUES (?, ?, ?, datetime('now'))
+     ON CONFLICT(merchant_key) DO UPDATE SET
+       display_name = excluded.display_name,
+       category_id = excluded.category_id,
+       updated_at = datetime('now')`,
+    [merchantKey, displayName || merchantKey, categoryId]
+  );
+}
+
+/**
+ * Delete a merchant -> category rule.
+ */
+export async function deleteMerchantCategoryRule(db, id) {
+  await db.runAsync('DELETE FROM merchant_category_rules WHERE id = ?', [id]);
+}
 
 // =====================================================
 // EXPORT / BACKUP QUERIES
@@ -560,9 +934,23 @@ export async function getAllData(db) {
   const categories = await db.getAllAsync('SELECT * FROM categories ORDER BY id');
   const budgets = await db.getAllAsync('SELECT * FROM budgets ORDER BY month DESC');
   const rollovers = await db.getAllAsync('SELECT * FROM monthly_budget_rollovers ORDER BY source_month DESC');
+  const merchantRules = await db.getAllAsync('SELECT * FROM merchant_category_rules ORDER BY id');
+  const deletedSms = await db.getAllAsync('SELECT * FROM deleted_sms_transactions ORDER BY id');
+  const smsReviewItems = await db.getAllAsync('SELECT * FROM sms_review_items ORDER BY id');
   const settings = await getSettings(db);
 
-  return { expenses, incomes, categories, budgets, rollovers, settings, exportDate: new Date().toISOString() };
+  return {
+    expenses,
+    incomes,
+    categories,
+    budgets,
+    rollovers,
+    merchantRules,
+    deletedSms,
+    smsReviewItems,
+    settings,
+    exportDate: new Date().toISOString(),
+  };
 }
 
 /**
@@ -577,6 +965,9 @@ export async function restoreData(db, data) {
   await db.execAsync('DELETE FROM incomes');
   await db.execAsync('DELETE FROM budgets');
   await db.execAsync('DELETE FROM monthly_budget_rollovers');
+  await db.execAsync('DELETE FROM sms_review_items');
+  await db.execAsync('DELETE FROM deleted_sms_transactions');
+  await db.execAsync('DELETE FROM merchant_category_rules');
   await db.execAsync('DELETE FROM categories');
   await db.execAsync('DELETE FROM settings');
 
@@ -591,9 +982,32 @@ export async function restoreData(db, data) {
   // Restore expenses
   for (const exp of data.expenses) {
     await db.runAsync(
-      `INSERT INTO expenses (id, amount, category_id, date, notes, is_recurring, recurrence_interval, recurring_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [exp.id, exp.amount, exp.category_id, exp.date, exp.notes, exp.is_recurring, exp.recurrence_interval, exp.recurring_id ?? null, exp.created_at, exp.updated_at]
+      `INSERT INTO expenses (
+        id, amount, category_id, date, notes, is_recurring, recurrence_interval,
+        recurring_id, source, upi_ref, bank_name, account_masked, payment_method,
+        counterparty, sms_fingerprint, import_timestamp, review_status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        exp.id,
+        exp.amount,
+        exp.category_id,
+        exp.date,
+        exp.notes,
+        exp.is_recurring ?? 0,
+        exp.recurrence_interval ?? null,
+        exp.recurring_id ?? null,
+        exp.source || 'manual',
+        exp.upi_ref ?? null,
+        exp.bank_name ?? null,
+        exp.account_masked ?? null,
+        exp.payment_method ?? null,
+        exp.counterparty ?? null,
+        exp.sms_fingerprint ?? null,
+        exp.import_timestamp ?? null,
+        exp.review_status ?? null,
+        exp.created_at,
+        exp.updated_at,
+      ]
     );
   }
 
@@ -613,8 +1027,28 @@ export async function restoreData(db, data) {
 
   for (const income of data.incomes || []) {
     await db.runAsync(
-      'INSERT INTO incomes (id, amount, date, source, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [income.id, income.amount, income.date, income.source || '', income.notes || '', income.created_at]
+      `INSERT INTO incomes (
+        id, amount, date, source, notes, source_type, upi_ref, bank_name,
+        account_masked, payment_method, counterparty, sms_fingerprint,
+        import_timestamp, review_status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        income.id,
+        income.amount,
+        income.date,
+        income.source || '',
+        income.notes || '',
+        income.source_type || 'manual',
+        income.upi_ref ?? null,
+        income.bank_name ?? null,
+        income.account_masked ?? null,
+        income.payment_method ?? null,
+        income.counterparty ?? null,
+        income.sms_fingerprint ?? null,
+        income.import_timestamp ?? null,
+        income.review_status ?? null,
+        income.created_at,
+      ]
     );
   }
 
@@ -634,6 +1068,40 @@ export async function restoreData(db, data) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [rollover.source_month, rollover.target_month, rollover.regular_budget, rollover.carried_in,
         rollover.expenses, rollover.remaining, rollover.carried_forward, rollover.processed_at]
+    );
+  }
+
+  // Restore merchant category rules, deleted SMS tracking, and review queue if present
+  for (const rule of data.merchantRules || []) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO merchant_category_rules (id, merchant_key, display_name, category_id, updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [rule.id, rule.merchant_key, rule.display_name, rule.category_id, rule.updated_at]
+    );
+  }
+
+  for (const del of data.deletedSms || []) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO deleted_sms_transactions (id, sms_fingerprint, upi_ref, tx_type, amount, tx_date, deleted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [del.id, del.sms_fingerprint, del.upi_ref ?? null, del.tx_type ?? null, del.amount ?? null, del.tx_date ?? null, del.deleted_at]
+    );
+  }
+
+  for (const item of data.smsReviewItems || []) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO sms_review_items (
+        id, tx_type, transaction_nature, amount, date, time, counterparty,
+        suggested_category_id, bank_name, account_masked, payment_method,
+        upi_ref, sms_fingerprint, review_reason, matched_existing_id, status, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        item.id, item.tx_type, item.transaction_nature, item.amount, item.date,
+        item.time ?? null, item.counterparty ?? null, item.suggested_category_id ?? null,
+        item.bank_name ?? null, item.account_masked ?? null, item.payment_method ?? null,
+        item.upi_ref ?? null, item.sms_fingerprint, item.review_reason,
+        item.matched_existing_id ?? null, item.status || 'pending', item.created_at,
+      ]
     );
   }
 

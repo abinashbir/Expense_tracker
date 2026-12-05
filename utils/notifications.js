@@ -51,12 +51,18 @@ export async function requestNotificationPermissions() {
     return false;
   }
 
-  // Create Android notification channel
+  // Create Android notification channels
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('budget-alerts', {
       name: 'Budget Alerts',
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#FFFFFF',
+    });
+    await Notifications.setNotificationChannelAsync('transaction-alerts', {
+      name: 'Transaction Alerts',
+      importance: Notifications.AndroidImportance.DEFAULT,
+      vibrationPattern: [0, 150, 100, 150],
       lightColor: '#FFFFFF',
     });
   }
@@ -124,7 +130,7 @@ export async function checkBudgetAndNotify(db, categoryId, yearMonth, categoryNa
 /**
  * Schedule a local notification immediately
  */
-async function scheduleNotification(title, body) {
+async function scheduleNotification(title, body, channelId = 'budget-alerts') {
   const Notifications = getNotifications();
   if (!Notifications) return;
 
@@ -135,6 +141,42 @@ async function scheduleNotification(title, body) {
       sound: true,
     },
     // A channel-aware trigger is delivered immediately on Android.
-    trigger: Platform.OS === 'android' ? { channelId: 'budget-alerts' } : null,
+    trigger: Platform.OS === 'android' ? { channelId } : null,
   });
+}
+
+/**
+ * Notify the user when an incoming SMS transaction is auto-recorded or flagged.
+ */
+export async function notifyTransactionDetected({
+  type,
+  amount,
+  counterparty,
+  bankName = 'Bank',
+  currency = '₹',
+  flaggedForReview = false,
+}) {
+  try {
+    const formattedAmt = Number.isFinite(Number(amount))
+      ? `${currency}${Number(amount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : '';
+    if (flaggedForReview) {
+      await scheduleNotification(
+        'Transaction Needs Review',
+        `${bankName} ${formattedAmt} transaction detected and saved to your review queue.`,
+        'transaction-alerts'
+      );
+      return;
+    }
+
+    const actionWord = type === 'credit' ? 'Received' : 'Spent';
+    const party = counterparty ? ` • ${counterparty}` : '';
+    await scheduleNotification(
+      `Auto-detected ${type === 'credit' ? 'Income' : 'Expense'}`,
+      `${actionWord} ${formattedAmt}${party} (${bankName})`,
+      'transaction-alerts'
+    );
+  } catch {
+    // Ignore notification errors so transaction storage never fails
+  }
 }

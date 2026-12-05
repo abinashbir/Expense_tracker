@@ -16,6 +16,7 @@ export default function ExpenseCard({ expense, onPress, onDelete, showDate = tru
   const { theme } = useTheme();
   const { currency } = useSettings();
   const isIncome = expense._type === 'income';
+  const isAutoDetected = isIncome ? expense.source_type === 'sms' : expense.source === 'sms';
 
   const translateX = useRef(new Animated.Value(0)).current;
   const hasTriggeredHaptic = useRef(false);
@@ -149,9 +150,17 @@ export default function ExpenseCard({ expense, onPress, onDelete, showDate = tru
           </View>
 
           <View style={styles.details}>
-            <Text style={[styles.category, { color: theme.text }]} numberOfLines={1}>
-              {expense.category_name}
-            </Text>
+            <View style={styles.titleRow}>
+              <Text style={[styles.category, { color: theme.text }]} numberOfLines={1}>
+                {expense.category_name}
+              </Text>
+              {isAutoDetected && (
+                <View style={[styles.autoBadge, { backgroundColor: theme.surfaceElevated, borderColor: theme.border }]}>
+                  <Ionicons name="sparkles-outline" size={10} color={theme.primary} />
+                  <Text style={[styles.autoBadgeText, { color: theme.textSecondary }]}>Auto-detected</Text>
+                </View>
+              )}
+            </View>
             {showDate && (
               <View style={styles.metaRow}>
                 <Text style={[styles.date, { color: theme.textSecondary }]}>
@@ -230,10 +239,29 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: 12,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
   category: {
     fontSize: 15,
     fontWeight: '600',
-    marginBottom: 2,
+    flexShrink: 1,
+  },
+  autoBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  autoBadgeText: {
+    fontSize: 10,
+    fontWeight: '600',
   },
   metaRow: {
     flexDirection: 'row',

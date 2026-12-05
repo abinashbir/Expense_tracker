@@ -1,6 +1,6 @@
 import { DEFAULT_CATEGORIES } from '../utils/constants';
 
-const DATABASE_VERSION = 7;
+const DATABASE_VERSION = 8;
 
 /**
  * Initialize and migrate the database schema.
@@ -203,6 +203,113 @@ export async function migrateDbIfNeeded(db) {
         ON monthly_budget_rollovers(target_month);
     `);
     currentVersion = 7;
+  }
+
+  if (currentVersion === 7) {
+    // Migration 8: Add SMS transaction metadata, review queue, deletion
+    // tracking, and merchant-category memory tables without altering existing rows.
+    const addMissingColumns = async (tableName, definitions) => {
+      const existingCols = await db.getAllAsync(`PRAGMA table_info(${tableName})`);
+      const existingNames = new Set(existingCols.map((c) => c.name));
+      for (const [colName, colDef] of definitions) {
+        if (!existingNames.has(colName)) {
+          await db.execAsync(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+        }
+      }
+    };
+
+    await addMissingColumns('expenses', [
+      ['source', "TEXT NOT NULL DEFAULT 'manual'"],
+      ['upi_ref', 'TEXT DEFAULT NULL'],
+      ['bank_name', 'TEXT DEFAULT NULL'],
+      ['account_masked', 'TEXT DEFAULT NULL'],
+      ['payment_method', 'TEXT DEFAULT NULL'],
+      ['counterparty', 'TEXT DEFAULT NULL'],
+      ['sms_fingerprint', 'TEXT DEFAULT NULL'],
+      ['import_timestamp', 'TEXT DEFAULT NULL'],
+      ['review_status', 'TEXT DEFAULT NULL'],
+    ]);
+
+    await addMissingColumns('incomes', [
+      ['source_type', "TEXT NOT NULL DEFAULT 'manual'"],
+      ['upi_ref', 'TEXT DEFAULT NULL'],
+      ['bank_name', 'TEXT DEFAULT NULL'],
+      ['account_masked', 'TEXT DEFAULT NULL'],
+      ['payment_method', 'TEXT DEFAULT NULL'],
+      ['counterparty', 'TEXT DEFAULT NULL'],
+      ['sms_fingerprint', 'TEXT DEFAULT NULL'],
+      ['import_timestamp', 'TEXT DEFAULT NULL'],
+      ['review_status', 'TEXT DEFAULT NULL'],
+    ]);
+
+    await db.execAsync(`
+      CREATE INDEX IF NOT EXISTS idx_expenses_sms_fingerprint ON expenses(sms_fingerprint);
+      CREATE INDEX IF NOT EXISTS idx_expenses_upi_ref ON expenses(upi_ref);
+      CREATE INDEX IF NOT EXISTS idx_incomes_sms_fingerprint ON incomes(sms_fingerprint);
+      CREATE INDEX IF NOT EXISTS idx_incomes_upi_ref ON incomes(upi_ref);
+
+      CREATE TABLE IF NOT EXISTS sms_review_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tx_type TEXT NOT NULL,
+        transaction_nature TEXT NOT NULL,
+        amount REAL NOT NULL,
+        date TEXT NOT NULL,
+        time TEXT DEFAULT NULL,
+        counterparty TEXT DEFAULT NULL,
+        suggested_category_id INTEGER DEFAULT NULL,
+        bank_name TEXT DEFAULT NULL,
+        account_masked TEXT DEFAULT NULL,
+        payment_method TEXT DEFAULT NULL,
+        upi_ref TEXT DEFAULT NULL,
+        sms_fingerprint TEXT NOT NULL UNIQUE,
+        review_reason TEXT NOT NULL,
+        matched_existing_id INTEGER DEFAULT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sms_review_status ON sms_review_items(status);
+
+      CREATE TABLE IF NOT EXISTS deleted_sms_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sms_fingerprint TEXT NOT NULL UNIQUE,
+        upi_ref TEXT DEFAULT NULL,
+        tx_type TEXT DEFAULT NULL,
+        amount REAL DEFAULT NULL,
+        tx_date TEXT DEFAULT NULL,
+        deleted_at TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_deleted_sms_upi_ref ON deleted_sms_transactions(upi_ref);
+
+      CREATE TABLE IF NOT EXISTS merchant_category_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        merchant_key TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        category_id INTEGER NOT NULL,
+        updated_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+      );
+    `);
+
+    const smsDefaultSettings = [
+      ['sms_tracking_enabled', 'false'],
+      ['sms_auto_record_expenses', 'true'],
+      ['sms_auto_record_income', 'true'],
+      ['sms_notifications_enabled', 'true'],
+      ['sms_supported_banks', '["SBI"]'],
+      ['sms_last_sync_at', ''],
+      ['sms_last_sync_summary', ''],
+      ['sms_last_processed_ts', '0'],
+    ];
+    for (const [key, value] of smsDefaultSettings) {
+      await db.runAsync(
+        'INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)',
+        [key, value]
+      );
+    }
+
+    currentVersion = 8;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

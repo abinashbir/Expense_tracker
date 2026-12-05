@@ -9,6 +9,7 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
+    Switch,
     Text, TextInput, TouchableOpacity,
     View,
 } from 'react-native';
@@ -17,7 +18,8 @@ import CategoryPicker from '../../components/CategoryPicker';
 import { useExpenses } from '../../context/ExpenseContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useTheme } from '../../context/ThemeContext';
-import { getExpenseById } from '../../db/queries';
+import { getExpenseById, upsertMerchantCategoryRule } from '../../db/queries';
+import { normalizeMerchantKey } from '../../utils/sms/categorizer';
 
 export default function EditExpenseScreen() {
   const router = useRouter();
@@ -32,6 +34,9 @@ export default function EditExpenseScreen() {
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [date, setDate] = useState(new Date());
   const [notes, setNotes] = useState('');
+  const [smsMeta, setSmsMeta] = useState(null);
+  const [originalCategoryId, setOriginalCategoryId] = useState(null);
+  const [rememberMerchant, setRememberMerchant] = useState(false);
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
 
@@ -55,8 +60,18 @@ export default function EditExpenseScreen() {
         icon: expense.category_icon,
         color: expense.category_color,
       });
+      setOriginalCategoryId(expense.category_id);
       setDate(new Date(expense.date + 'T00:00:00'));
       setNotes(expense.notes || '');
+      if (expense.source === 'sms') {
+        setSmsMeta({
+          bankName: expense.bank_name,
+          paymentMethod: expense.payment_method,
+          accountMasked: expense.account_masked,
+          upiRef: expense.upi_ref,
+          counterparty: expense.counterparty,
+        });
+      }
     } catch (e) {
       console.error('Load expense error:', e);
       Alert.alert('Error', 'Failed to load expense');
@@ -94,6 +109,12 @@ export default function EditExpenseScreen() {
         date: dateStr,
         notes: notes.trim(),
       });
+      if (rememberMerchant && smsMeta?.counterparty) {
+        const key = normalizeMerchantKey(smsMeta.counterparty);
+        if (key) {
+          await upsertMerchantCategoryRule(db, key, smsMeta.counterparty, selectedCategory.id);
+        }
+      }
       router.back();
     } catch (e) {
       console.error('Update error:', e);
@@ -182,6 +203,42 @@ export default function EditExpenseScreen() {
             )}
             <Ionicons name="chevron-forward" size={20} color={theme.textTertiary} />
           </TouchableOpacity>
+
+          {smsMeta?.counterparty && selectedCategory && (selectedCategory.id !== originalCategoryId || rememberMerchant) && (
+            <View style={[styles.rememberRow, { backgroundColor: theme.surfaceElevated, borderColor: theme.border }]}>
+              <View style={{ flex: 1, marginRight: 12 }}>
+                <Text style={[styles.rememberTitle, { color: theme.text }]}>
+                  Remember category for {smsMeta.counterparty}
+                </Text>
+                <Text style={[styles.rememberSub, { color: theme.textSecondary }]}>
+                  Auto-assign {selectedCategory.name} to future transactions from this merchant
+                </Text>
+              </View>
+              <Switch
+                value={rememberMerchant}
+                onValueChange={setRememberMerchant}
+                trackColor={{ false: theme.border, true: theme.primary }}
+                thumbColor={rememberMerchant ? (isDark ? '#000000' : '#FFFFFF') : theme.textTertiary}
+              />
+            </View>
+          )}
+
+          {smsMeta && (
+            <View style={[styles.smsMetaCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <View style={styles.smsMetaHeader}>
+                <Ionicons name="sparkles-outline" size={14} color={theme.primary} />
+                <Text style={[styles.smsMetaBadge, { color: theme.primary }]}>Auto-detected from SMS</Text>
+              </View>
+              <Text style={[styles.smsMetaDetails, { color: theme.textSecondary }]}>
+                {[
+                  smsMeta.bankName,
+                  smsMeta.paymentMethod,
+                  smsMeta.accountMasked ? `A/c ${smsMeta.accountMasked}` : null,
+                  smsMeta.upiRef ? `Ref ${smsMeta.upiRef}` : null,
+                ].filter(Boolean).join(' • ')}
+              </Text>
+            </View>
+          )}
 
           {/* Date */}
           <Text style={[styles.label, { color: theme.textSecondary }]}>Date</Text>
@@ -285,4 +342,11 @@ const styles = StyleSheet.create({
   updateBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
   deleteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 16, borderRadius: 16, marginTop: 12, borderWidth: 1.5, gap: 8 },
   deleteBtnText: { fontSize: 15, fontWeight: '600' },
+  rememberRow: { flexDirection: 'row', alignItems: 'center', padding: 14, borderRadius: 14, borderWidth: 1, marginBottom: 16 },
+  rememberTitle: { fontSize: 13, fontWeight: '600' },
+  rememberSub: { fontSize: 12, marginTop: 2 },
+  smsMetaCard: { borderRadius: 14, borderWidth: 1, padding: 14, marginBottom: 18 },
+  smsMetaHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  smsMetaBadge: { fontSize: 12, fontWeight: '700' },
+  smsMetaDetails: { fontSize: 12 },
 });

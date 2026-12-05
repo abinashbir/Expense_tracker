@@ -34,6 +34,7 @@ export default function EditIncomeScreen() {
   const [source, setSource] = useState('');
   const [date, setDate] = useState(new Date());
   const [notes, setNotes] = useState('');
+  const [smsMeta, setSmsMeta] = useState(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
 
   useEffect(() => {
@@ -53,6 +54,14 @@ export default function EditIncomeScreen() {
       setSource(income.source || '');
       setDate(new Date(income.date + 'T00:00:00'));
       setNotes(income.notes || '');
+      if (income.source_type === 'sms') {
+        setSmsMeta({
+          bankName: income.bank_name,
+          paymentMethod: income.payment_method,
+          accountMasked: income.account_masked,
+          upiRef: income.upi_ref,
+        });
+      }
     } catch (e) {
       console.error('Load income error:', e);
       Alert.alert('Error', 'Failed to load income');
@@ -163,6 +172,23 @@ export default function EditIncomeScreen() {
             placeholderTextColor={theme.textTertiary}
           />
 
+          {smsMeta && (
+            <View style={[styles.smsMetaCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <View style={styles.smsMetaHeader}>
+                <Ionicons name="sparkles-outline" size={14} color={theme.primary} />
+                <Text style={[styles.smsMetaBadge, { color: theme.primary }]}>Auto-detected from SMS</Text>
+              </View>
+              <Text style={[styles.smsMetaDetails, { color: theme.textSecondary }]}>
+                {[
+                  smsMeta.bankName,
+                  smsMeta.paymentMethod,
+                  smsMeta.accountMasked ? `A/c ${smsMeta.accountMasked}` : null,
+                  smsMeta.upiRef ? `Ref ${smsMeta.upiRef}` : null,
+                ].filter(Boolean).join(' • ')}
+              </Text>
+            </View>
+          )}
+
           {/* Date */}
           <Text style={[styles.label, { color: theme.textSecondary }]}>Date</Text>
           <TouchableOpacity
@@ -259,4 +285,8 @@ const styles = StyleSheet.create({
   updateBtnText: { color: '#FFF', fontSize: 17, fontWeight: '700' },
   deleteBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingVertical: 16, borderRadius: 16, marginTop: 12, borderWidth: 1.5, gap: 8 },
   deleteBtnText: { fontSize: 15, fontWeight: '600' },
+  smsMetaCard: { borderRadius: 14, borderWidth: 1, padding: 14, marginBottom: 18 },
+  smsMetaHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  smsMetaBadge: { fontSize: 12, fontWeight: '700' },
+  smsMetaDetails: { fontSize: 12 },
 });
